@@ -29,14 +29,18 @@
 
 ## Відхилення від ТЗ (обмеження Atlassian API)
 
-Два пункти ТЗ виявилися нереалізовними так, як описано — рішення узгоджені:
+Три пункти ТЗ спираються на API, яких Atlassian уже (або ще) не пропонує:
 
-1. **PKCE не використовується.** Atlassian Cloud 3LO не документує
+1. **Пошук задач іде через `/rest/api/3/search/jql`** — старий `/rest/api/3/search`
+   Atlassian виводить з ужитку (CHANGE-2046). Пагінація токенами (`nextPageToken`),
+   поля `total`/`startAt` більше не повертаються; лічильник — окремий ендпоїнт
+   `/rest/api/3/search/approximate-count`, валідація JQL — `/rest/api/3/jql/parse`.
+2. **PKCE не використовується.** Atlassian Cloud 3LO не документує
    `code_challenge`/`code_verifier` (вони є в Confluence Server і в MCP-флоу,
    але не тут). Бот — confidential client, тож CSRF-захист забезпечує
    одноразовий `state` з TTL 10 хв. Колонка `oauth_states.code_verifier`
    залишена nullable, щоб увімкнути PKCE однією зміною.
-2. **`/disconnect` не відкликає токен на боці Atlassian** — програмного
+3. **`/disconnect` не відкликає токен на боці Atlassian** — програмного
    revoke-ендпоїнта не існує (підтверджено співробітником Atlassian у
    девелоперській спільноті). Бот видаляє токени та дані чату локально і дає
    користувачу посилання на <https://id.atlassian.com/manage-profile/apps>,
@@ -123,7 +127,7 @@ fly deploy
 
 - [x] **M0** — каркас, конфіг, `/health`, Docker, Alembic, CI
 - [x] **M1** — OAuth 3LO, `/start`, `/connect`, `/disconnect`, `/status`
-- [ ] M2 — Jira-клієнт, ADF-рендерер, `/issues`, `/filters`
+- [x] **M2** — Jira-клієнт, ADF-рендерер, `/issues`, `/filters`
 - [ ] M3 — вебхуки, підписки, доставка
 - [ ] M4 — налаштування шуму
 - [ ] M5 — регулярні звіти

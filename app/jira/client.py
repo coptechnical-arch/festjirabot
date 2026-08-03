@@ -12,12 +12,19 @@ Retry policy (§6.4 of the spec):
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from contextlib import suppress
 from typing import Any, Protocol
 
 import httpx
 
 from app.config import Settings
+from app.jira.schemas import (
+    DEFAULT_ISSUE_FIELDS,
+    FilterPage,
+    FilterSummary,
+    SearchPage,
+)
 from app.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -188,6 +195,75 @@ class JiraClient:
             "GET", f"/rest/api/3/issue/{issue_key}", params=params or None
         )
         return result
+
+    async def search_issues(
+        self,
+        jql: str,
+        *,
+        fields: Sequence[str] = DEFAULT_ISSUE_FIELDS,
+        max_results: int = 50,
+        next_page_token: str | None = None,
+    ) -> SearchPage:
+        """POST /rest/api/3/search/jql.
+
+        Replaces the removed /rest/api/3/search (CHANGE-2046): pagination is
+        token-based and the response carries no `total`, hence
+        `approximate_count` for counts.
+        """
+        body: dict[str, Any] = {
+            "jql": jql,
+            "fields": list(fields),
+            "maxResults": max_results,
+        }
+        if next_page_token:
+            body["nextPageToken"] = next_page_token
+        payload = await self.request("POST", "/rest/api/3/search/jql", json=body)
+        return SearchPage.model_validate(payload or {})
+
+    async def approximate_count(self, jql: str) -> int:
+        """POST /rest/api/3/search/approximate-count."""
+        payload = await self.request(
+            "POST", "/rest/api/3/search/approximate-count", json={"jql": jql}
+        )
+        return int((payload or {}).get("count", 0))
+
+    async def validate_jql(self, jql: str) -> list[str]:
+        """POST /rest/api/3/jql/parse — returns human-readable errors, if any.
+
+        The removed search endpoint had `validateQuery`; the parse endpoint is
+        its replacement and does not touch any issues.
+        """
+        payload = await self.request(
+            "POST",
+            "/rest/api/3/jql/parse",
+            params={"validation": "strict"},
+            json={"queries": [jql]},
+        )
+        queries = (payload or {}).get("queries") or []
+        if not queries:
+            return ["не вдалося перевірити запит"]
+        errors = queries[0].get("errors") or []
+        return [str(error) for error in errors]
+
+    async def search_filters(
+        self, *, start_at: int = 0, max_results: int = 50, account_id: str | None = None
+    ) -> FilterPage:
+        """GET /rest/api/3/filter/search — the caller's visible filters."""
+        params: dict[str, Any] = {
+            "startAt": start_at,
+            "maxResults": max_results,
+            "expand": "jql,owner,viewUrl",
+            "orderBy": "name",
+        }
+        if account_id:
+            params["accountId"] = account_id
+        payload = await self.request("GET", "/rest/api/3/filter/search", params=params)
+        return FilterPage.model_validate(payload or {})
+
+    async def get_filter(self, filter_id: str | int) -> FilterSummary:
+        """GET /rest/api/3/filter/{id} — used to resolve a saved filter's JQL."""
+        payload = await self.request("GET", f"/rest/api/3/filter/{filter_id}")
+        return FilterSummary.model_validate(payload or {})
 
 
 def _retry_after_seconds(response: httpx.Response, attempt: int) -> float:

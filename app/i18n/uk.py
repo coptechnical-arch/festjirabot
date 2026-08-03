@@ -22,6 +22,9 @@ MESSAGES: Final[dict[str, str]] = {
     "btn_connect": "Підключити Jira",
     "btn_understand_connect": "Розумію, підключити",
     "btn_disconnect_confirm": "Так, відключити",
+    "btn_more": "Показати ще",
+    "btn_prev": "‹ Назад",
+    "btn_next": "Далі ›",
     # --- /start, /help ---
     "start": (
         "Привіт! Я підключаю <b>Jira</b> до цього чату.\n\n"
@@ -39,6 +42,8 @@ MESSAGES: Final[dict[str, str]] = {
         "/connect — підключити акаунт Jira\n"
         "/disconnect — відключити акаунт і видалити дані цього чату\n"
         "/status — стан підключення\n"
+        "/issues — разовий запит: <code>/issues JQL</code> або пресети\n"
+        "/filters — збережені фільтри Jira\n"
         "/help — ця довідка\n\n"
         "Багатокроковий діалог можна перервати командою /cancel."
     ),
@@ -105,6 +110,20 @@ MESSAGES: Final[dict[str, str]] = {
         "протермінований). Виконай /connect, щоб авторизуватися заново.\n\n"
         "Підписки та звіти я зберіг — вони запрацюють одразу після підключення."
     ),
+    # --- /issues, /filters ---
+    "issues_title": "Результати запиту",
+    "issues_pick_preset": (
+        "Обери, що показати, або надішли свій запит: <code>/issues JQL</code>\n\n"
+        'Наприклад: <code>/issues project = FEST AND status = "In Progress"</code>'
+    ),
+    "issues_page": "сторінка {page}",
+    "jql_invalid": "❌ Jira не приймає цей JQL:\n{errors}",
+    "jql_failed": "❌ Не вдалося виконати запит: {reason}",
+    "jira_forbidden": "Немає доступу до цих даних під підключеним акаунтом Jira.",
+    "page_expired": "Список застарів. Виконай запит ще раз.",
+    "filters_title": "Збережені фільтри",
+    "filters_empty": "У цього акаунта немає збережених фільтрів у Jira.",
+    "filter_without_jql": "У цього фільтра немає JQL.",
     # --- OAuth callback page ---
     "callback_page_title": "Підключення Jira",
     "callback_ok_heading": "Готово",

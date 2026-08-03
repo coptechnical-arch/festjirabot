@@ -8,7 +8,15 @@ from app.db.models import CHAT_TYPES
 
 
 def build_router() -> Router:
-    from app.telegram.handlers import common, connect, disconnect, start, status
+    from app.telegram.handlers import (
+        common,
+        connect,
+        disconnect,
+        filters,
+        issues,
+        start,
+        status,
+    )
 
     root = Router(name="root")
     # Channels are out of scope: the data model only knows private/group/supergroup.
@@ -18,5 +26,7 @@ def build_router() -> Router:
     root.include_router(connect.build())
     root.include_router(disconnect.build())
     root.include_router(status.build())
+    root.include_router(issues.build())
+    root.include_router(filters.build())
     root.include_router(common.build())
     return root

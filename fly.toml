@@ -1,4 +1,4 @@
-app = "jira-tg-bot"
+app = "festjirabot"
 primary_region = "waw"
 
 [build]
