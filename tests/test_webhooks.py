@@ -66,9 +66,10 @@ def test_jql_filter_uses_only_supported_syntax() -> None:
     assert webhooks.build_jql_filter(["ops", "FEST"]) == 'project IN ("OPS", "FEST")'
 
 
-def test_two_webhooks_cover_issues_and_comments() -> None:
+def test_one_webhook_carries_every_event_we_care_about() -> None:
+    """Jira allows five webhooks per app, so we do not spend two per chunk."""
     definitions = webhooks.desired_webhooks(["FEST"])
-    assert len(definitions) == 2
+    assert len(definitions) == 1
     events = {event for definition in definitions for event in definition["events"]}
     assert "jira:issue_updated" in events
     assert "comment_created" in events
@@ -108,7 +109,7 @@ async def test_registration_stores_the_ids_jira_returns(
             projects=["FEST"],
         )
 
-    assert result.created == [101, 102]
+    assert result.created == [101]
     assert result.ok
     body = json.loads(route.calls[0].request.content)
     assert body["url"] == settings.jira_webhook_url
@@ -116,7 +117,7 @@ async def test_registration_stores_the_ids_jira_returns(
 
     async with session_scope(session_factory) as session:
         stored = await webhooks.list_registrations(session)
-    assert [row.jira_webhook_id for row in stored] == [101, 102]
+    assert [row.jira_webhook_id for row in stored] == [101]
     # Jira gives dynamic webhooks 30 days.
     assert stored[0].expires_at > datetime.now(UTC) + timedelta(days=29)
 
@@ -130,7 +131,6 @@ async def test_a_rejected_webhook_is_logged_not_stored(
             200,
             json={
                 "webhookRegistrationResult": [
-                    {"createdWebhookId": 201},
                     {"errors": ["The JQL filter is not supported"]},
                 ]
             },
@@ -140,7 +140,8 @@ async def test_a_rejected_webhook_is_logged_not_stored(
         result = await webhooks.register(
             _client(settings, http), session, url="https://x.test/hook", projects=["FEST"]
         )
-    assert result.created == [201]
+    assert result.created == []
+    assert not result.ok
     # The refusal travels back rather than only reaching the log.
     assert result.errors == ["The JQL filter is not supported"]
 
@@ -162,7 +163,7 @@ async def test_refresh_extends_the_expiry(session_factory: Any, settings: Settin
         expires_at = await webhooks.refresh(_client(settings, http), session)
 
     assert expires_at is not None
-    assert json.loads(route.calls[0].request.content)["webhookIds"] == [1, 2]
+    assert json.loads(route.calls[0].request.content)["webhookIds"] == [1]
 
     async with session_scope(session_factory) as session:
         stored = await webhooks.list_registrations(session)
@@ -201,7 +202,7 @@ async def test_ensure_registered_registers_once(session_factory: Any, settings: 
         second = await ensure_registered(settings, session_factory, http)
 
     assert first.reason == "registered"
-    assert first.registered == 2
+    assert first.registered == 1
     assert second.reason == "already_registered"
     assert route.call_count == 1
 
@@ -286,10 +287,10 @@ async def test_changed_project_list_replaces_the_registration(
     # The old pair is removed only after the new one is accepted.
     import json as _json
 
-    assert _json.loads(delete_route.calls[0].request.content)["webhookIds"] == [31, 32]
+    assert _json.loads(delete_route.calls[0].request.content)["webhookIds"] == [31]
     async with session_scope(session_factory) as session:
         stored = await webhooks.list_registrations(session)
-    assert [row.jira_webhook_id for row in stored] == [33, 34]
+    assert [row.jira_webhook_id for row in stored] == [33]
 
 
 @respx.mock
@@ -610,8 +611,8 @@ def test_projects_are_split_across_webhooks_not_dropped() -> None:
         for key in definition["jqlFilter"].removeprefix("project IN (").rstrip(")").split(", ")
     }
     assert covered == set(projects)
-    # Issue and comment events for each chunk.
-    assert len(definitions) == 6
+    # 52 projects fit in three webhooks, well under Jira's limit of five.
+    assert len(definitions) == 3
 
 
 def test_explicit_projects_come_first_so_they_survive_a_cap() -> None:
@@ -649,7 +650,7 @@ async def test_a_site_with_many_projects_still_covers_the_subscribed_one(
             200,
             json={
                 "webhookRegistrationResult": [
-                    {"createdWebhookId": 100 + index} for index in range(4)
+                    {"createdWebhookId": 100 + index} for index in range(2)
                 ]
             },
         )

@@ -72,7 +72,8 @@ def extract_projects_from_jql(jql: str) -> list[str]:
 
 
 # One filter stays short enough for Jira to accept; more projects than that
-# get their own webhook rather than being dropped.
+# get their own webhook rather than being dropped. Jira allows at most five
+# webhooks per app per user, which is what caps the number of chunks.
 MAX_FILTER_PROJECTS = 25
 MAX_FILTER_CHUNKS = 5
 
@@ -121,13 +122,16 @@ def project_chunks(projects: Sequence[str]) -> list[list[str]]:
 
 
 def desired_webhooks(projects: Sequence[str]) -> list[dict[str, Any]]:
-    """Issue and comment webhooks covering every watched project."""
-    definitions: list[dict[str, Any]] = []
-    for chunk in project_chunks(projects):
-        jql = build_jql_filter(chunk)
-        definitions.append({"events": list(ISSUE_EVENTS), "jqlFilter": jql})
-        definitions.append({"events": list(COMMENT_EVENTS), "jqlFilter": jql})
-    return definitions
+    """One webhook per project chunk, carrying every event we care about.
+
+    Splitting issue and comment events into separate webhooks doubled the
+    count for no benefit — and Jira allows only five per app per user.
+    """
+    events = [*ISSUE_EVENTS, *COMMENT_EVENTS]
+    return [
+        {"events": events, "jqlFilter": build_jql_filter(chunk)}
+        for chunk in project_chunks(projects)
+    ]
 
 
 @dataclass(frozen=True, slots=True)
