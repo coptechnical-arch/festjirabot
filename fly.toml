@@ -1,44 +1,48 @@
-app = "festjirabot"
-primary_region = "waw"
+# fly.toml app configuration file generated for festjirabot on 2026-08-03T11:34:14Z
+#
+# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
+#
+
+app = 'festjirabot'
+primary_region = 'ams'
 
 [build]
-  dockerfile = "Dockerfile"
+  dockerfile = 'Dockerfile'
 
 [deploy]
-  release_command = "alembic upgrade head"
-  strategy = "rolling"
-
-[processes]
-  app = "uvicorn app.main:app --host 0.0.0.0 --port 8080"
-  worker = "arq app.worker.WorkerSettings"
+  strategy = 'rolling'
+  release_command = 'alembic upgrade head'
 
 [env]
-  ENVIRONMENT = "production"
-  LOG_LEVEL = "INFO"
-  DEFAULT_TIMEZONE = "Europe/Kyiv"
+  DEFAULT_TIMEZONE = 'Europe/Kyiv'
+  ENVIRONMENT = 'production'
+  LOG_LEVEL = 'INFO'
+
+[processes]
+  app = 'uvicorn app.main:app --host 0.0.0.0 --port 8080'
+  worker = 'arq app.worker.WorkerSettings'
 
 [http_service]
   internal_port = 8080
   force_https = true
-  processes = ["app"]
-  # Jira retries slow webhook deliveries — the API process must never cold start.
-  auto_stop_machines = false
+  auto_stop_machines = 'off'
   auto_start_machines = true
   min_machines_running = 1
+  processes = ['app']
 
   [[http_service.checks]]
-    grace_period = "10s"
-    interval = "30s"
-    method = "GET"
-    timeout = "5s"
-    path = "/health"
+    interval = '30s'
+    timeout = '5s'
+    grace_period = '10s'
+    method = 'GET'
+    path = '/health'
 
 [[vm]]
-  size = "shared-cpu-1x"
-  memory = "512mb"
-  processes = ["app"]
+  size = 'shared-cpu-1x'
+  memory = '512mb'
+  processes = ['app']
 
 [[vm]]
-  size = "shared-cpu-1x"
-  memory = "512mb"
-  processes = ["worker"]
+  size = 'shared-cpu-1x'
+  memory = '512mb'
+  processes = ['worker']
