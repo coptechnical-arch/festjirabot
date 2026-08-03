@@ -406,7 +406,10 @@ async def _execute(
                 target.subscription_id,
                 parsed.issue_key,
                 _defer_by=window,
-                _job_id=f"flush:{key}",
+                # The delivery that opened the window makes this id unique:
+                # arq drops a job whose id still has a stored result, which
+                # would silence every later window for the same issue.
+                _job_id=f"flush:{key}:{delivery_id}",
             )
         log.info(
             "delivery_batched",

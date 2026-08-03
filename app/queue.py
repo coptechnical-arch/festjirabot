@@ -5,6 +5,7 @@ The API process only ever enqueues; every job body lives in the worker.
 
 from __future__ import annotations
 
+import time
 from typing import Any, Protocol
 
 from arq import ArqRedis
@@ -49,9 +50,10 @@ async def enqueue_process_event(redis: ArqRedis, event_id: int) -> None:
 async def enqueue_report(redis: ArqRedis, report_id: int) -> None:
     """Dispatch one scheduled report.
 
-    The job id keeps a slow run from being started twice by the next tick.
+    The minute bucket keeps the next tick from starting a slow run twice,
+    without blocking the run an hour later.
     """
-    await redis.enqueue_job(JOB_SEND_REPORT, report_id, _job_id=f"report:{report_id}")
+    await redis.enqueue_job(JOB_SEND_REPORT, report_id, _job_id=f"report:{report_id}:{_bucket(60)}")
 
 
 class JobEnqueuer(Protocol):
@@ -63,6 +65,14 @@ class JobEnqueuer(Protocol):
 async def enqueue_webhook_sync(redis: JobEnqueuer) -> None:
     """Re-register instance webhooks after the subscription set changed.
 
-    Debounced by job id: a burst of /watch commands collapses into one sync.
+    The job id carries a one-minute bucket: a burst of /watch commands
+    collapses into one sync, while a change ten minutes later still runs.
+    A constant id would not — arq drops a job whose id still has a stored
+    result, so the sync would fire once and then silently stop for an hour.
     """
-    await redis.enqueue_job(JOB_SYNC_WEBHOOKS, _job_id="webhooks:sync", _defer_by=5)
+    await redis.enqueue_job(JOB_SYNC_WEBHOOKS, _job_id=f"webhooks:sync:{_bucket(60)}", _defer_by=5)
+
+
+def _bucket(seconds: int) -> int:
+    """Coarse time bucket used to keep repeatable job ids unique."""
+    return int(time.time() // seconds)
