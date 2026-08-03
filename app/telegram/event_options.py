@@ -35,7 +35,7 @@ class EventOption:
 
 # Order matters: this is the order shown in the chat.
 EVENT_OPTIONS: Final[tuple[EventOption, ...]] = (
-    EventOption("issue_created", "Нова задача", KIND_EVENT, "issue_created"),
+    EventOption("issue_created", "Нова халтурка", KIND_EVENT, "issue_created"),
     EventOption("issue_deleted", "Задачу видалено", KIND_EVENT, "issue_deleted"),
     EventOption("comment", "Новий коментар", KIND_EVENT, "comment"),
     EventOption("attachment", "Додано вкладення", KIND_EVENT, "attachment"),
