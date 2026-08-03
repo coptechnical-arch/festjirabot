@@ -63,7 +63,7 @@ def _mock_register(settings: Settings, ids: list[int]) -> Any:
 
 def test_jql_filter_uses_only_supported_syntax() -> None:
     # Dynamic webhooks accept just project/issueKey/... with =, !=, IN, NOT IN.
-    assert webhooks.build_jql_filter(["ops", "FEST"]) == "project IN (FEST, OPS)"
+    assert webhooks.build_jql_filter(["ops", "FEST"]) == 'project IN ("FEST", "OPS")'
 
 
 def test_two_webhooks_cover_issues_and_comments() -> None:
@@ -112,7 +112,7 @@ async def test_registration_stores_the_ids_jira_returns(
     assert result.ok
     body = json.loads(route.calls[0].request.content)
     assert body["url"] == settings.jira_webhook_url
-    assert body["webhooks"][0]["jqlFilter"] == "project IN (FEST)"
+    assert body["webhooks"][0]["jqlFilter"] == 'project IN ("FEST")'
 
     async with session_scope(session_factory) as session:
         stored = await webhooks.list_registrations(session)
@@ -229,7 +229,7 @@ async def test_subscribed_projects_widen_the_filter(
         await ensure_registered(settings, session_factory, http)
 
     body = json.loads(route.calls[0].request.content)
-    assert body["webhooks"][0]["jqlFilter"] == "project IN (EXTRA, OPS, PROJ)"
+    assert body["webhooks"][0]["jqlFilter"] == 'project IN ("EXTRA", "OPS", "PROJ")'
 
 
 @respx.mock
@@ -389,7 +389,7 @@ async def test_a_jql_subscription_widens_the_webhook_filter(
     assert state.reason == "registered"
     body = json.loads(route.calls[0].request.content)
     # OPS and PROJ come from JIRA_WATCHED_PROJECTS in the test env.
-    assert body["webhooks"][0]["jqlFilter"] == "project IN (LOKAL, OPS, PROJ, SF)"
+    assert body["webhooks"][0]["jqlFilter"] == 'project IN ("LOKAL", "OPS", "PROJ", "SF")'
 
 
 @respx.mock
@@ -549,3 +549,54 @@ async def test_other_registration_errors_keep_jiras_own_message(
         state = await ensure_registered(settings, session_factory, http)
 
     assert state.reason.startswith("error:")
+
+
+# --- the filter Jira has to parse -------------------------------------
+
+
+def test_project_keys_are_quoted() -> None:
+    """An unquoted key that is a JQL keyword makes Jira refuse everything."""
+    assert webhooks.build_jql_filter(["not", "in"]) == 'project IN ("IN", "NOT")'
+
+
+def test_a_project_name_with_a_space_survives() -> None:
+    assert webhooks.build_jql_filter(["My Proj"]) == 'project IN ("MY PROJ")'
+
+
+def test_a_huge_project_list_is_capped_and_logged() -> None:
+    built = webhooks.build_jql_filter([f"P{index}" for index in range(60)])
+    assert built.count(",") == webhooks.MAX_FILTER_PROJECTS - 1
+
+
+@respx.mock
+async def test_a_filter_subscription_contributes_the_filters_projects(
+    session_factory: Any, settings: Settings
+) -> None:
+    """Otherwise it would fall back to every visible project."""
+    await _connect_owner(session_factory)
+    async with session_scope(session_factory) as session:
+        chat = await chats_repo.upsert(
+            session, telegram_chat_id=71, chat_type="private", title=None
+        )
+        await subs_repo.upsert(
+            session,
+            chat_id=chat.id,
+            target_type="filter",
+            target_value="10001",
+            events=["issue_updated"],
+        )
+
+    respx.get(f"{settings.jira_api_base}/rest/api/3/filter/10001").mock(
+        return_value=httpx.Response(
+            200, json={"id": "10001", "name": "Баги", "jql": "project = FEST AND type = Bug"}
+        )
+    )
+    discovery = respx.get(f"{settings.jira_api_base}/rest/api/3/project/search")
+    route = _mock_register(settings, [81, 82])
+
+    async with httpx.AsyncClient() as http:
+        await ensure_registered(settings, session_factory, http)
+
+    assert discovery.call_count == 0  # no need to list every project
+    body = json.loads(route.calls[0].request.content)
+    assert '"FEST"' in body["webhooks"][0]["jqlFilter"]

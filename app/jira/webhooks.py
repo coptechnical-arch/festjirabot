@@ -71,10 +71,28 @@ def extract_projects_from_jql(jql: str) -> list[str]:
     return keys
 
 
+# Jira rejects an over-long filter, and a webhook that covers a hundred
+# projects is a sign the subscription should name them instead.
+MAX_FILTER_PROJECTS = 25
+
+
 def build_jql_filter(projects: list[str]) -> str:
-    """`project IN (A, B)` — the only shape dynamic webhooks accept here."""
-    keys = ", ".join(sorted({p.strip().upper() for p in projects if p.strip()}))
-    return f"project IN ({keys})"
+    """`project IN ("A", "B")` — the only shape dynamic webhooks accept here.
+
+    Values are quoted: an unquoted key that happens to be a JQL keyword (or a
+    project *name* with a space) makes Jira answer "Could not parse JQL" and
+    refuse the whole registration.
+    """
+    keys = sorted({value.strip().upper() for value in projects if value.strip()})
+    if len(keys) > MAX_FILTER_PROJECTS:
+        log.warning(
+            "webhook_filter_truncated",
+            kept=MAX_FILTER_PROJECTS,
+            dropped=len(keys) - MAX_FILTER_PROJECTS,
+        )
+        keys = keys[:MAX_FILTER_PROJECTS]
+    quoted = ", ".join(f'"{key}"' for key in keys)
+    return f"project IN ({quoted})"
 
 
 def desired_webhooks(projects: list[str]) -> list[dict[str, Any]]:

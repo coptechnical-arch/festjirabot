@@ -145,8 +145,14 @@ async def watched_projects(
             key = target_value.upper()
             if "-" in key:
                 projects.add(key.rsplit("-", 1)[0])
-        elif target_type in ("jql", "filter"):
+        elif target_type == "jql":
             named = webhooks.extract_projects_from_jql(target_value)
+            if named:
+                projects.update(named)
+            else:
+                needs_everything = True
+        elif target_type == "filter":
+            named = await _projects_of_filter(client, target_value)
             if named:
                 projects.update(named)
             else:
@@ -163,6 +169,22 @@ async def watched_projects(
             projects.update(key.upper() for key in visible)
 
     return sorted(projects)
+
+
+async def _projects_of_filter(client: JiraClient | None, filter_id: str) -> list[str]:
+    """Projects named inside a saved filter's JQL.
+
+    Without this a filter subscription would fall back to "every project",
+    which makes the webhook filter huge for no reason.
+    """
+    if client is None:
+        return []
+    try:
+        saved = await client.get_filter(filter_id)
+    except (JiraError, AccountRevokedError) as exc:
+        log.warning("filter_projects_unavailable", filter_id=filter_id, error=str(exc))
+        return []
+    return webhooks.extract_projects_from_jql(saved.jql or "")
 
 
 async def ensure_registered(
