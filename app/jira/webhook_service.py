@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from contextlib import suppress
 from dataclasses import dataclass
+from typing import Any, Protocol
 
 import httpx
-from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
@@ -37,7 +37,15 @@ class WebhookState:
     reason: str = ""
 
 
-async def remember_state(redis: Redis | None, state: WebhookState) -> None:
+class StateStore(Protocol):
+    """Just the Redis calls the diagnostics use."""
+
+    async def get(self, key: str) -> Any: ...
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> Any: ...
+
+
+async def remember_state(redis: StateStore | None, state: WebhookState) -> None:
     """Publish the outcome so `/status` can explain a silent bot."""
     if redis is None:
         return
@@ -45,7 +53,7 @@ async def remember_state(redis: Redis | None, state: WebhookState) -> None:
         await redis.set(LAST_STATE_KEY, state.reason, ex=LAST_STATE_TTL_SEC)
 
 
-async def last_state(redis: Redis | None) -> str:
+async def last_state(redis: StateStore | None) -> str:
     if redis is None:
         return ""
     try:
@@ -163,7 +171,7 @@ async def ensure_registered(
     http: httpx.AsyncClient,
     *,
     force: bool = False,
-    redis: Redis | None = None,
+    redis: StateStore | None = None,
 ) -> WebhookState:
     """Register the webhook set if it is missing or the project list changed."""
     client = await _registrar_client(settings, session_factory, http)

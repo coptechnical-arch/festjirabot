@@ -28,6 +28,23 @@ OWNER_ID = 200
 BYSTANDER_ID = 201
 
 
+class FakeRedis:
+    """Enough Redis for the diagnostics /status reads and schedules."""
+
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+        self.jobs: list[str] = []
+
+    async def get(self, key: str) -> str | None:
+        return self.store.get(key)
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> None:
+        self.store[key] = value
+
+    async def enqueue_job(self, function: str, *args: Any, **kwargs: Any) -> None:
+        self.jobs.append(function)
+
+
 @pytest.fixture
 async def bot_env(settings: Settings, session_factory: Any) -> Any:
     session = RecordingSession()
@@ -37,7 +54,7 @@ async def bot_env(settings: Settings, session_factory: Any) -> Any:
             settings=settings,
             session_factory=session_factory,
             http=http,
-            redis=None,  # type: ignore[arg-type]
+            redis=FakeRedis(),  # type: ignore[arg-type]
             storage=MemoryStorage(),
         )
         yield dispatcher, bot, session
@@ -362,3 +379,37 @@ async def test_unknown_command_is_ignored_in_groups_without_a_mention(bot_env: A
         message_update("/nope", chat_id=-500, chat_type="group").model_dump(mode="json"),
     )
     assert session.calls == []
+
+
+@respx.mock
+async def test_status_rechecks_webhooks_when_none_are_registered(
+    bot_env: Any, session_factory: Any, settings: Settings
+) -> None:
+    """A stale reason must not outlive the problem it described."""
+    dispatcher, bot, _session = bot_env
+    await _connect_account(session_factory, 100)
+    respx.get(f"{settings.jira_api_base}/rest/api/3/myself").mock(
+        return_value=httpx.Response(200, json={"accountId": "acc-1"})
+    )
+    redis = dispatcher.workflow_data["redis"]
+
+    await feed_update(dispatcher, bot, message_update("/status").model_dump(mode="json"))
+
+    assert "sync_webhooks" in redis.jobs
+
+
+@respx.mock
+async def test_status_explains_a_missing_webhook_scope(
+    bot_env: Any, session_factory: Any, settings: Settings
+) -> None:
+    dispatcher, bot, session = bot_env
+    await _connect_account(session_factory, 100)
+    respx.get(f"{settings.jira_api_base}/rest/api/3/myself").mock(
+        return_value=httpx.Response(200, json={"accountId": "acc-1"})
+    )
+    redis = dispatcher.workflow_data["redis"]
+    redis.store["webhooks:last_state"] = "scope_missing"
+
+    await feed_update(dispatcher, bot, message_update("/status").model_dump(mode="json"))
+
+    assert "/connect" in session.texts[0]

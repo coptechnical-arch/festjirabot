@@ -21,7 +21,7 @@ from app.logging_setup import configure_logging, get_logger
 from app.pipeline.delivery import deliver_later as run_deferred
 from app.pipeline.delivery import flush_batch as run_flush
 from app.pipeline.delivery import process_event as run_event
-from app.queue import enqueue_report
+from app.queue import enqueue_report, enqueue_webhook_sync
 from app.reports.runner import due_report_ids as due_reports
 from app.reports.runner import run_report as execute_report
 from app.telegram.bot import create_bot, create_dispatcher, feed_update, publish_commands
@@ -50,6 +50,10 @@ async def complete_oauth(ctx: dict[str, Any], state: str, code: str) -> str:
         http=ctx["http"],
         bot=ctx["bot"],
     )
+    if outcome.ok:
+        # A fresh account may be the registrar the webhooks were waiting for —
+        # after a reconnect the subscriptions are already there.
+        await enqueue_webhook_sync(ctx["redis"])
     return "ok" if outcome.ok else "failed"
 
 

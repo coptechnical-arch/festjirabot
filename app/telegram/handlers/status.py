@@ -10,12 +10,12 @@ from __future__ import annotations
 import html
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Protocol
 
 import httpx
 from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
-from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
@@ -31,9 +31,16 @@ from app.jira.client import JiraClient, JiraError
 from app.jira.tokens import AccountRevokedError, DbTokenProvider
 from app.logging_setup import get_logger
 from app.pipeline.quiet import resolve_zone
+from app.queue import enqueue_webhook_sync
 from app.telegram.handlers.deps import account_label, chat_payload
 
 log = get_logger(__name__)
+
+
+class StatusRedis(webhook_service.StateStore, Protocol):
+    """Reads the last webhook state and can schedule a fresh check."""
+
+    async def enqueue_job(self, function: str, *args: object, **kwargs: object) -> object: ...
 
 
 def build() -> Router:
@@ -45,7 +52,7 @@ def build() -> Router:
         settings: Settings,
         session_factory: async_sessionmaker[AsyncSession],
         http: httpx.AsyncClient,
-        redis: Redis,
+        redis: StatusRedis,
     ) -> None:
         async with session_scope(session_factory) as session:
             chat = await chats_repo.upsert(session, **chat_payload(message))
@@ -79,6 +86,11 @@ def build() -> Router:
         except JiraError as exc:
             log.warning("status_probe_failed", chat_id=message.chat.id, error=str(exc))
             probe = t("status_probe_failed", reason=html.escape(str(exc)))
+
+        if not registrations:
+            # /status is the "why is it silent" command: re-check rather than
+            # report a reason recorded before the chat was even connected.
+            await enqueue_webhook_sync(redis)
 
         await message.answer(
             t(
