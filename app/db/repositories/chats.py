@@ -82,11 +82,6 @@ async def count_chats_using_account(session: AsyncSession, jira_account_id: int)
     return len(result.scalars().all())
 
 
-async def set_preview(session: AsyncSession, chat: Chat, enabled: bool) -> None:
-    chat.issue_preview_enabled = enabled
-    await session.flush()
-
-
 async def set_quiet_hours(
     session: AsyncSession, chat: Chat, start: int | None, end: int | None
 ) -> None:

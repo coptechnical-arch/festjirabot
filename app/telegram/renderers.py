@@ -94,17 +94,6 @@ def issue_card(issue: Issue, *, with_description: bool = False) -> str:
     return "\n".join(lines)
 
 
-def compact_issue_card(issue: Issue, site_url: str, fields: Sequence[str] | None = None) -> str:
-    """One-glance card used when a key is mentioned in a chat.
-
-    Uses the same field selection as notifications, minus the summary, which
-    already sits in the header line.
-    """
-    lines = [f"{issue_emoji(issue)} {issue_link(issue, site_url)} · {esc(issue.summary)}"]
-    lines.extend(line for line in issue_facts(issue, fields) if not line.startswith("<b>Назва:"))
-    return "\n".join(lines)
-
-
 def issue_list(
     issues: Sequence[Issue],
     site_url: str,

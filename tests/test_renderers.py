@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.jira.schemas import Issue
-from app.telegram.renderers import compact_issue_card, issue_card, issue_list
+from app.telegram.renderers import issue_card, issue_list
 
 SITE = "https://fest.atlassian.net"
 
@@ -60,15 +60,6 @@ def test_card_can_include_the_description() -> None:
     }
     card = issue_card(make_issue(fields={"description": description}), with_description=True)
     assert card.endswith("деталі")
-
-
-def test_compact_card_links_the_key_and_lists_the_chosen_fields() -> None:
-    card = compact_issue_card(make_issue(), SITE)
-    lines = card.split("\n")
-    assert f'<a href="{SITE}/browse/PROJ-123">PROJ-123</a>' in lines[0]
-    assert "<b>Виконавець:</b> Іван Петренко" in lines
-    # The summary lives in the header, so the block does not repeat it.
-    assert not any(line.startswith("<b>Назва:") for line in lines)
 
 
 def test_list_groups_by_status_and_counts() -> None:

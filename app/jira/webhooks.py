@@ -17,6 +17,8 @@ Two constraints from Atlassian's docs shape this module:
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -86,29 +88,49 @@ def desired_webhooks(projects: list[str]) -> list[dict[str, Any]]:
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class RegistrationResult:
+    """What Jira made of a registration request."""
+
+    created: list[int]
+    errors: list[str]
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.created)
+
+
 async def register(
     client: JiraClient,
     session: AsyncSession,
     *,
     url: str,
     projects: list[str],
-) -> list[int]:
-    """Register the webhook set and remember the ids Jira hands back."""
+) -> RegistrationResult:
+    """Register the webhook set and remember the ids Jira hands back.
+
+    Jira answers 200 even when it refuses every webhook (an unsupported or
+    over-long jqlFilter, say), reporting the reason per entry — so the errors
+    travel back to the caller instead of vanishing into the log.
+    """
     webhooks = desired_webhooks(projects)
     if not webhooks:
         log.warning("webhook_registration_skipped", reason="no_projects")
-        return []
+        return RegistrationResult([], ["no projects to watch"])
 
     payload = {"url": url, "webhooks": webhooks}
     response = await client.request("POST", "/rest/api/3/webhook", json=payload)
     results = (response or {}).get("webhookRegistrationResult") or []
 
     created: list[int] = []
+    errors: list[str] = []
     expires_at = datetime.now(UTC) + WEBHOOK_TTL
     for definition, outcome in zip(webhooks, results, strict=False):
         webhook_id = outcome.get("createdWebhookId")
         if webhook_id is None:
-            log.error("webhook_registration_failed", errors=outcome.get("errors"))
+            reported = [str(item) for item in (outcome.get("errors") or [])]
+            log.error("webhook_registration_failed", errors=reported)
+            errors.extend(reported or ["Jira refused the webhook"])
             continue
         session.add(
             WebhookRegistration(
@@ -122,7 +144,7 @@ async def register(
 
     await session.flush()
     log.info("webhooks_registered", count=len(created), projects=projects)
-    return created
+    return RegistrationResult(created, errors)
 
 
 async def refresh(client: JiraClient, session: AsyncSession) -> datetime | None:
@@ -153,14 +175,14 @@ async def remote_webhooks(client: JiraClient) -> list[dict[str, Any]]:
     return list(values)
 
 
-async def unregister_all(client: JiraClient, session: AsyncSession) -> int:
-    """Remove every webhook we know about, locally and in Jira."""
-    registrations = await list_registrations(session)
-    if not registrations:
+async def unregister(client: JiraClient, session: AsyncSession, ids: Sequence[int]) -> int:
+    """Remove specific webhooks, in Jira and locally."""
+    if not ids:
         return 0
-    ids = [registration.jira_webhook_id for registration in registrations]
-    await client.request("DELETE", "/rest/api/3/webhook", json={"webhookIds": ids})
-    await session.execute(delete(WebhookRegistration))
+    await client.request("DELETE", "/rest/api/3/webhook", json={"webhookIds": list(ids)})
+    await session.execute(
+        delete(WebhookRegistration).where(WebhookRegistration.jira_webhook_id.in_(list(ids)))
+    )
     log.info("webhooks_removed", count=len(ids))
     return len(ids)
 

@@ -53,7 +53,6 @@ class Settings(BaseSettings):
     jira_connect_timeout: float = 5.0
     jira_read_timeout: float = 20.0
     oauth_state_ttl_sec: int = 600
-    issue_preview_throttle_sec: int = 600
     default_max_issues: int = Field(default=20, ge=1, le=100)
 
     @field_validator("public_base_url")

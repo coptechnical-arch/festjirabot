@@ -87,9 +87,12 @@ def build() -> Router:
             log.warning("status_probe_failed", chat_id=message.chat.id, error=str(exc))
             probe = t("status_probe_failed", reason=html.escape(str(exc)))
 
-        if not registrations:
+        remote = await _remote_webhook_count(client)
+
+        if not registrations or (remote is not None and remote != len(registrations)):
             # /status is the "why is it silent" command: re-check rather than
-            # report a reason recorded before the chat was even connected.
+            # report a reason recorded before the chat was even connected, and
+            # repair a registration Jira no longer agrees with.
             await enqueue_webhook_sync(redis)
 
         await message.answer(
@@ -104,11 +107,25 @@ def build() -> Router:
                 last_delivery=(
                     _local(last_delivery.created_at, timezone) if last_delivery else "—"
                 ),
-                webhooks=_webhook_state(registrations, await webhook_service.last_state(redis)),
+                webhooks=_webhook_state(
+                    registrations, await webhook_service.last_state(redis), remote
+                ),
             )
         )
 
     return router
+
+
+async def _remote_webhook_count(client: JiraClient) -> int | None:
+    """How many webhooks Jira itself holds for this app.
+
+    Purely diagnostic: a failure here must not turn /status into an error.
+    """
+    try:
+        return len(await webhooks.remote_webhooks(client))
+    except Exception as exc:
+        log.info("remote_webhooks_unavailable", error=type(exc).__name__)
+        return None
 
 
 def _counter(total: int, enabled: int) -> str:
@@ -119,7 +136,11 @@ def _counter(total: int, enabled: int) -> str:
     return f"{total} (активних: {enabled})"
 
 
-def _webhook_state(registrations: Sequence[WebhookRegistration], last_reason: str = "") -> str:
+def _webhook_state(
+    registrations: Sequence[WebhookRegistration],
+    last_reason: str = "",
+    remote: int | None = None,
+) -> str:
     """Dynamic webhooks expire after 30 days; surface how much is left.
 
     When nothing is registered the reason from the last attempt is shown —
@@ -128,8 +149,10 @@ def _webhook_state(registrations: Sequence[WebhookRegistration], last_reason: st
     """
     if not registrations:
         explanation = _REASONS.get(last_reason)
-        if explanation is None and last_reason.startswith("error"):
-            explanation = t("status_webhooks_error", reason=last_reason[:120])
+        if explanation is None and last_reason.startswith(("error", "rejected")):
+            explanation = t("status_webhooks_error", reason=last_reason[:150])
+        elif explanation is None and last_reason == "registered":
+            explanation = "причина: Jira прийняла запит, але жодного вебхука не створила"
         return t("status_webhooks_missing") + (f"\n<i>{explanation}</i>" if explanation else "")
 
     soonest = min(item.expires_at for item in registrations)
@@ -138,7 +161,12 @@ def _webhook_state(registrations: Sequence[WebhookRegistration], last_reason: st
     days_left = (soonest - datetime.now(UTC)).days
     if days_left < 0:
         return t("status_webhooks_expired")
-    return t("status_webhooks_ok", count=len(registrations), days=days_left)
+
+    state = t("status_webhooks_ok", count=len(registrations), days=days_left)
+    if remote is not None and remote != len(registrations):
+        # Jira is the authority; a mismatch explains silence our table cannot.
+        state += "\n" + t("status_webhooks_mismatch", remote=remote)
+    return state
 
 
 _REASONS = {

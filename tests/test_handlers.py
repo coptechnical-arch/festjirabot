@@ -419,9 +419,40 @@ async def test_a_button_from_a_finished_dialog_says_so(bot_env: Any) -> None:
     """Silence on a stale keyboard is indistinguishable from a broken bot."""
     dispatcher, bot, session = bot_env
 
-    await feed_update(
-        dispatcher, bot, callback_update("wevt:no-such-flow").model_dump(mode="json")
-    )
+    await feed_update(dispatcher, bot, callback_update("wevt:no-such-flow").model_dump(mode="json"))
 
     assert session.method_names() == ["AnswerCallbackQuery"]
     assert "неактивна" in session.calls[0].text
+
+
+@respx.mock
+async def test_status_flags_a_registration_jira_disagrees_with(
+    bot_env: Any, session_factory: Any, settings: Settings
+) -> None:
+    """Our table can outlive the webhooks it describes."""
+    from app.db.models import WebhookRegistration
+
+    dispatcher, bot, session = bot_env
+    await _connect_account(session_factory, 100)
+    respx.get(f"{settings.jira_api_base}/rest/api/3/myself").mock(
+        return_value=httpx.Response(200, json={"accountId": "acc-1"})
+    )
+    respx.get(f"{settings.jira_api_base}/rest/api/3/webhook").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True})
+    )
+    async with session_scope(session_factory) as db:
+        db.add(
+            WebhookRegistration(
+                jira_webhook_id=1,
+                jql_filter="project IN (FEST)",
+                events=["jira:issue_updated"],
+                expires_at=datetime.now(UTC) + timedelta(days=25),
+            )
+        )
+
+    await feed_update(dispatcher, bot, message_update("/status").model_dump(mode="json"))
+
+    text = session.texts[0]
+    assert "сама Jira бачить 0" in text
+    # And the repair is scheduled rather than left to the daily job.
+    assert "sync_webhooks" in dispatcher.workflow_data["redis"].jobs

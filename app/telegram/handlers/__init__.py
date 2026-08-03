@@ -14,7 +14,6 @@ def build_router() -> Router:
         disconnect,
         filters,
         issues,
-        preview,
         schedule,
         settings,
         start,
@@ -35,7 +34,5 @@ def build_router() -> Router:
     root.include_router(watch.build())
     root.include_router(settings.build())
     root.include_router(schedule.build())
-    # Preview looks at every plain message, so it comes after all commands.
     root.include_router(common.build())
-    root.include_router(preview.build())
     return root

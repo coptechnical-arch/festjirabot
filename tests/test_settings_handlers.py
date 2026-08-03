@@ -122,22 +122,8 @@ async def test_settings_shows_the_current_state(bot_env: Any, session_factory: A
     await feed_update(dispatcher, bot, message_update("/settings").model_dump(mode="json"))
 
     text = session.texts[0]
-    assert "Прев'ю задач: увімкнено" in text
     assert "Тихі години: вимкнено" in text
     assert "Europe/Kyiv" in text
-
-
-async def test_preview_toggle_persists(bot_env: Any, session_factory: Any) -> None:
-    dispatcher, bot, _session = bot_env
-    await _chat(session_factory)
-
-    await feed_update(
-        dispatcher,
-        bot,
-        callback_update(SettingsCallback(action="preview").pack()).model_dump(mode="json"),
-    )
-
-    assert not (await _reload(session_factory)).issue_preview_enabled
 
 
 async def test_quiet_hours_are_saved(bot_env: Any, session_factory: Any) -> None:

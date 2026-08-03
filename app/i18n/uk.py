@@ -32,7 +32,7 @@ MESSAGES: Final[dict[str, str]] = {
         "• сповіщення про зміни в задачах, коментарі та вкладення;\n"
         "• підписки на проєкт, окрему задачу або JQL;\n"
         "• регулярні звіти за розкладом;\n"
-        "• прев'ю задачі, коли хтось згадує її ключ у чаті.\n\n"
+        "• разові запити та збережені фільтри Jira.\n\n"
         "Кожен авторизується своїм акаунтом Jira, тож я показую лише те, "
         "до чого в тебе є доступ.\n\n"
         "Почни з /connect."
@@ -45,7 +45,7 @@ MESSAGES: Final[dict[str, str]] = {
         "/watch — підписати чат на проєкт, задачу або JQL\n"
         "/unwatch — прибрати підписку\n"
         "/watchlist — список підписок\n"
-        "/settings — прев’ю, тихі години, таймзона, налаштування підписок\n"
+        "/settings — поля в повідомленнях, тихі години, таймзона, підписки\n"
         "/schedule — створити регулярний звіт\n"
         "/schedules — список звітів\n"
         "/issues — разовий запит: <code>/issues JQL</code> або пресети\n"
@@ -110,6 +110,10 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "status_webhooks_ok": "✅ {count} шт., оновити через {days} дн.",
     "status_webhooks_missing": "⚠️ не зареєстровані (сповіщень не буде)",
+    "status_webhooks_mismatch": (
+        "⚠️ але сама Jira бачить {remote} — реєстрацію перезапущено, "
+        "перевір /status ще раз за хвилину"
+    ),
     "status_webhooks_expired": "❌ протермінувалися — перевір логи щоденного джоба",
     "status_webhooks_error": "Jira відхилила реєстрацію: {reason}",
     "status_token_ok": "дійсний до {expires_at}",
@@ -173,8 +177,6 @@ MESSAGES: Final[dict[str, str]] = {
     "unwatch_done": "Підписку видалено.",
     "unwatch_missing": "Такої підписки вже немає.",
     # --- /settings ---
-    "btn_preview_on": "Увімкнути прев'ю задач",
-    "btn_preview_off": "Вимкнути прев'ю задач",
     "btn_quiet_hours": "Тихі години",
     "btn_timezone": "Таймзона",
     "btn_subscriptions": "Налаштування підписок",
@@ -189,7 +191,6 @@ MESSAGES: Final[dict[str, str]] = {
     "btn_resume": "Відновити",
     "settings_chat": (
         "<b>Налаштування чату</b>\n\n"
-        "Прев'ю задач: {preview}\n"
         "Поля в повідомленнях: {fields}\n"
         "Тихі години: {quiet}\n"
         "Таймзона: {timezone}"
@@ -206,8 +207,7 @@ MESSAGES: Final[dict[str, str]] = {
     "settings_timezone_invalid": "Такої таймзони немає. Приклад: <code>Europe/Kyiv</code>.",
     "settings_pick_subscription": "Яку підписку налаштувати?",
     "settings_card_fields_prompt": (
-        "Які поля показувати в повідомленнях і в прев'ю задач?\n\n"
-        "Познач потрібні й натисни «Готово»."
+        "Які поля показувати в повідомленнях?\n\nПознач потрібні й натисни «Готово»."
     ),
     "settings_card_fields_saved": "✅ Поля в повідомленнях: {summary}",
     "settings_subscription": (

@@ -164,12 +164,8 @@ class SubscriptionSettingsCallback(CallbackData, prefix="subset"):
     action: str  # open | self | batch | fields | custom | toggle
 
 
-def settings_keyboard(*, preview_enabled: bool) -> InlineKeyboardMarkup:
+def settings_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(
-        text=t("btn_preview_off") if preview_enabled else t("btn_preview_on"),
-        callback_data=SettingsCallback(action="preview"),
-    )
     builder.button(text=t("btn_quiet_hours"), callback_data=SettingsCallback(action="quiet"))
     builder.button(text=t("btn_timezone"), callback_data=SettingsCallback(action="timezone"))
     builder.button(text=t("btn_card_fields"), callback_data=SettingsCallback(action="fields"))

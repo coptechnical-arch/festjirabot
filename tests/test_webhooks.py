@@ -101,14 +101,15 @@ async def test_registration_stores_the_ids_jira_returns(
 ) -> None:
     route = _mock_register(settings, [101, 102])
     async with httpx.AsyncClient() as http, session_scope(session_factory) as session:
-        created = await webhooks.register(
+        result = await webhooks.register(
             _client(settings, http),
             session,
             url=settings.jira_webhook_url,
             projects=["FEST"],
         )
 
-    assert created == [101, 102]
+    assert result.created == [101, 102]
+    assert result.ok
     body = json.loads(route.calls[0].request.content)
     assert body["url"] == settings.jira_webhook_url
     assert body["webhooks"][0]["jqlFilter"] == "project IN (FEST)"
@@ -136,10 +137,12 @@ async def test_a_rejected_webhook_is_logged_not_stored(
         )
     )
     async with httpx.AsyncClient() as http, session_scope(session_factory) as session:
-        created = await webhooks.register(
+        result = await webhooks.register(
             _client(settings, http), session, url="https://x.test/hook", projects=["FEST"]
         )
-    assert created == [201]
+    assert result.created == [201]
+    # The refusal travels back rather than only reaching the log.
+    assert result.errors == ["The JQL filter is not supported"]
 
 
 @respx.mock
@@ -234,7 +237,29 @@ async def test_changed_project_list_replaces_the_registration(
     session_factory: Any, settings: Settings
 ) -> None:
     await _connect_owner(session_factory)
-    _mock_register(settings, [31, 32])
+    # Jira hands out fresh ids for the replacement pair.
+    respx.post(f"{settings.jira_api_base}/rest/api/3/webhook").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "webhookRegistrationResult": [
+                        {"createdWebhookId": 31},
+                        {"createdWebhookId": 32},
+                    ]
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "webhookRegistrationResult": [
+                        {"createdWebhookId": 33},
+                        {"createdWebhookId": 34},
+                    ]
+                },
+            ),
+        ]
+    )
     async with httpx.AsyncClient() as http:
         await ensure_registered(settings, session_factory, http)
 
@@ -257,10 +282,13 @@ async def test_changed_project_list_replaces_the_registration(
         state = await ensure_registered(settings, session_factory, http)
 
     assert state.reason == "registered"
-    assert delete_route.called
+    # The old pair is removed only after the new one is accepted.
+    import json as _json
+
+    assert _json.loads(delete_route.calls[0].request.content)["webhookIds"] == [31, 32]
     async with session_scope(session_factory) as session:
         stored = await webhooks.list_registrations(session)
-    assert len(stored) == 2
+    assert [row.jira_webhook_id for row in stored] == [33, 34]
 
 
 @respx.mock

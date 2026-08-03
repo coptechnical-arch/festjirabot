@@ -99,10 +99,7 @@ def build() -> Router:
                 await callback.answer(t("error_generic"), show_alert=True)
                 return
 
-            if action == "preview":
-                await chats_repo.set_preview(session, chat, not chat.issue_preview_enabled)
-                text, markup = _render_chat_settings(chat)
-            elif action == "subs":
+            if action == "subs":
                 items = await subs_repo.list_for_chat(session, chat.id)
                 if not items:
                     await callback.answer(t("watchlist_empty"), show_alert=True)
@@ -439,12 +436,11 @@ def _render_chat_settings(chat: Chat) -> tuple[str, InlineKeyboardMarkup]:
     )
     text = t(
         "settings_chat",
-        preview="увімкнено ✅" if chat.issue_preview_enabled else "вимкнено ⛔",
         fields=card_fields.describe(chat.card_fields),
         quiet=quiet,
         timezone=chat.timezone,
     )
-    return text, settings_keyboard(preview_enabled=chat.issue_preview_enabled)
+    return text, settings_keyboard()
 
 
 def _render_subscription(subscription: Subscription) -> tuple[str, InlineKeyboardMarkup]:

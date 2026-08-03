@@ -200,14 +200,19 @@ async def ensure_registered(
         await remember_state(redis, state)
         return state
 
+    stale = [registration.jira_webhook_id for registration in existing]
     try:
         async with session_scope(session_factory) as session:
-            if existing:
-                # The project list changed; replace rather than accumulate.
-                await webhooks.unregister_all(client, session)
-            created = await webhooks.register(
+            # Register first: deleting the working set before the replacement
+            # is accepted leaves the bot silent when Jira refuses the new one.
+            result = await webhooks.register(
                 client, session, url=settings.jira_webhook_url, projects=projects
             )
+            if result.ok:
+                # Whatever Jira just handed us stays, even in the unlikely
+                # case an id repeats.
+                doomed = [value for value in stale if value not in result.created]
+                await webhooks.unregister(client, session, doomed)
     except (JiraError, AccountRevokedError) as exc:
         log.error("webhook_registration_error", error=str(exc))
         reason = f"error: {exc}"[:200]
@@ -218,7 +223,16 @@ async def ensure_registered(
         await remember_state(redis, state)
         return state
 
-    state = WebhookState(len(created), False, reason="registered")
+    if not result.ok:
+        # Jira answers 200 while refusing every webhook, so "registered: 0"
+        # would look like success. Report what it actually said.
+        reason = "rejected: " + "; ".join(result.errors)
+        log.error("webhook_registration_rejected", errors=result.errors, projects=projects)
+        state = WebhookState(0, False, reason=reason[:200])
+        await remember_state(redis, state)
+        return state
+
+    state = WebhookState(len(result.created), False, reason="registered")
     await remember_state(redis, state)
     return state
 

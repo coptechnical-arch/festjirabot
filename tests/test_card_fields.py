@@ -8,7 +8,7 @@ import pytest
 
 from app.jira.schemas import Issue
 from app.telegram import card_fields
-from app.telegram.renderers import compact_issue_card, issue_facts
+from app.telegram.renderers import issue_facts
 
 SITE = "https://fest-holding.atlassian.net"
 
@@ -73,15 +73,6 @@ def test_missing_values_render_as_a_dash() -> None:
     bare = Issue.model_validate({"key": "X-1", "fields": {}})
     lines = issue_facts(bare, ["assignee", "reporter", "duedate", "labels", "resolution"])
     assert all(line.endswith("—") for line in lines)
-
-
-def test_the_preview_card_follows_the_same_selection() -> None:
-    card = compact_issue_card(issue(), SITE, ["summary", "status", "duedate"])
-    # The summary is already in the header line, so it is not repeated.
-    assert card.count("Подарунок за буфони") == 1
-    assert "<b>Статус:</b> Кошик завдань" in card
-    assert "<b>Дедлайн:</b> 2026-08-10" in card
-    assert "Репортер" not in card
 
 
 @pytest.mark.parametrize(
