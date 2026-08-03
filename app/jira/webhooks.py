@@ -75,7 +75,9 @@ def extract_projects_from_jql(jql: str) -> list[str]:
 # get their own webhook rather than being dropped. Jira allows at most five
 # webhooks per app per user, which is what caps the number of chunks.
 MAX_FILTER_PROJECTS = 25
-MAX_FILTER_CHUNKS = 5
+# "A maximum of 5 webhooks is allowed per app per user" — Jira's words.
+MAX_WEBHOOKS_PER_APP = 5
+MAX_FILTER_CHUNKS = MAX_WEBHOOKS_PER_APP
 
 
 def build_jql_filter(projects: Sequence[str]) -> str:

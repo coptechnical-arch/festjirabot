@@ -15,6 +15,7 @@ Three rules shape this module:
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -675,6 +676,19 @@ async def _subscription_jql(
     return saved.jql
 
 
+# `ORDER BY` may only end a JQL query, so it cannot survive being wrapped in
+# parentheses and ANDed with anything — Jira answers 400.
+_ORDER_BY_RE = re.compile(r"\s+ORDER\s+BY\s+.*$", re.IGNORECASE | re.DOTALL)
+
+
+def strip_order_by(jql: str) -> str:
+    """Drop a trailing ORDER BY so the query can be used as a sub-expression.
+
+    Sorting is irrelevant when the question is "does this one issue match?".
+    """
+    return _ORDER_BY_RE.sub("", jql or "").strip()
+
+
 async def _matches_jql(
     client: JiraClient,
     redis: Redis,
@@ -699,7 +713,7 @@ async def _matches_jql(
     if cached is not None:
         return cached in (b"1", "1")
 
-    probe = f"({jql}) AND key = {issue_key}"
+    probe = f"({strip_order_by(jql)}) AND key = {issue_key}"
     reconcile = [int(issue_id)] if issue_id and issue_id.isdigit() else None
     try:
         page = await client.search_issues(

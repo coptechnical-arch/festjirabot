@@ -707,3 +707,38 @@ async def test_two_issues_never_share_a_cached_verdict(
     # The first issue did not match, the second did — no cross-contamination.
     assert len(sender.sent) == 1
     assert "PROJ-2" in sender.sent[0][1]
+
+
+@respx.mock
+async def test_a_jql_with_order_by_can_still_be_probed(
+    session_factory: Any, settings: Settings
+) -> None:
+    """ORDER BY may only end a query, so wrapping it verbatim gives a 400."""
+    from app.pipeline.delivery import strip_order_by
+
+    assert strip_order_by("project = SF ORDER BY created DESC") == "project = SF"
+    assert strip_order_by("project = SF order by created") == "project = SF"
+    assert strip_order_by("project = SF") == "project = SF"
+    # A field that merely contains the words is left alone.
+    assert strip_order_by('summary ~ "order by"') == 'summary ~ "order by"'
+
+    await setup_chat(
+        session_factory,
+        target_type="jql",
+        target_value="project = PROJ ORDER BY created DESC",
+    )
+    search = respx.post(f"{settings.jira_api_base}/rest/api/3/search/jql").mock(
+        return_value=httpx.Response(200, json={"issues": [{"key": "PROJ-1"}], "isLast": True})
+    )
+    mock_issue(settings)
+    event_id = await store(session_factory, issue_updated_payload())
+    assert event_id is not None
+
+    sender = FakeSender()
+    result = await run(session_factory, settings, event_id, sender)
+
+    assert result.sent == 1
+    import json as _json
+
+    probe = _json.loads(search.calls[0].request.content)["jql"]
+    assert "ORDER BY" not in probe.upper()

@@ -169,7 +169,7 @@ class JiraClient:
                 continue
 
             raise JiraError(
-                f"unexpected status {response.status_code} for {path}",
+                f"unexpected status {response.status_code} for {path}: {_details(response)}",
                 status=response.status_code,
             )
 
@@ -308,6 +308,20 @@ class JiraClient:
         """GET /rest/api/3/filter/{id} — used to resolve a saved filter's JQL."""
         payload = await self.request("GET", f"/rest/api/3/filter/{filter_id}")
         return FilterSummary.model_validate(payload or {})
+
+
+def _details(response: httpx.Response) -> str:
+    """Jira's own explanation, which is what makes a 400 actionable."""
+    with suppress(ValueError):
+        body = response.json()
+        if isinstance(body, dict):
+            messages = body.get("errorMessages") or []
+            if messages:
+                return "; ".join(str(item) for item in messages)[:200]
+            errors = body.get("errors")
+            if errors:
+                return str(errors)[:200]
+    return response.text[:200]
 
 
 def _retry_after_seconds(response: httpx.Response, attempt: int) -> float:

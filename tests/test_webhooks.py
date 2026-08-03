@@ -666,3 +666,61 @@ async def test_a_site_with_many_projects_still_covers_the_subscribed_one(
     assert '"OPS"' in all_filters
     assert '"PROJ"' in all_filters
     assert '"P39"' in all_filters
+
+
+@respx.mock
+async def test_room_is_made_when_jiras_five_webhook_cap_would_be_hit(
+    session_factory: Any, settings: Settings
+) -> None:
+    """Registering before deleting only works while both sets fit."""
+    await _connect_owner(session_factory)
+    async with session_scope(session_factory) as session:
+        chat = await chats_repo.upsert(
+            session, telegram_chat_id=91, chat_type="private", title=None
+        )
+        await subs_repo.upsert(
+            session,
+            chat_id=chat.id,
+            target_type="jql",
+            target_value="status = Done",
+            events=["issue_updated"],
+        )
+        # Three webhooks already registered.
+        for webhook_id in (1, 2, 3):
+            session.add(
+                WebhookRegistration(
+                    jira_webhook_id=webhook_id,
+                    jql_filter='project IN ("OLD")',
+                    events=["jira:issue_updated"],
+                    expires_at=datetime.now(UTC) + timedelta(days=20),
+                )
+            )
+
+    respx.get(f"{settings.jira_api_base}/rest/api/3/project/search").mock(
+        return_value=httpx.Response(
+            200,
+            json={"values": [{"key": f"P{index:02d}"} for index in range(60)], "isLast": True},
+        )
+    )
+    delete_route = respx.delete(f"{settings.jira_api_base}/rest/api/3/webhook").mock(
+        return_value=httpx.Response(202)
+    )
+    register_route = respx.post(f"{settings.jira_api_base}/rest/api/3/webhook").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "webhookRegistrationResult": [
+                    {"createdWebhookId": 200 + index} for index in range(3)
+                ]
+            },
+        )
+    )
+
+    async with httpx.AsyncClient() as http:
+        state = await ensure_registered(settings, session_factory, http)
+
+    assert state.reason == "registered"
+    # The old set is gone before the new one is asked for.
+    assert delete_route.calls[0].request is not None
+    assert register_route.called
+    assert json.loads(delete_route.calls[0].request.content)["webhookIds"] == [1, 2, 3]

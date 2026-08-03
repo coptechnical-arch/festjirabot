@@ -235,6 +235,19 @@ async def ensure_registered(
         return state
 
     stale = [registration.jira_webhook_id for registration in existing]
+    desired = webhooks.desired_webhooks(projects)
+
+    if stale and len(stale) + len(desired) > webhooks.MAX_WEBHOOKS_PER_APP:
+        # Jira caps the total per app, so the replacement cannot coexist with
+        # what is there: make room first and accept a gap of a second.
+        log.info("webhooks_making_room", existing=len(stale), wanted=len(desired))
+        try:
+            async with session_scope(session_factory) as session:
+                await webhooks.unregister(client, session, stale)
+        except (JiraError, AccountRevokedError) as exc:
+            log.error("webhook_cleanup_failed", error=str(exc))
+        stale = []
+
     try:
         async with session_scope(session_factory) as session:
             # Register first: deleting the working set before the replacement
