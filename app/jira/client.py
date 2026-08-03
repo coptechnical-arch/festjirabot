@@ -225,12 +225,18 @@ class JiraClient:
         fields: Sequence[str] = DEFAULT_ISSUE_FIELDS,
         max_results: int = 50,
         next_page_token: str | None = None,
+        reconcile_issues: Sequence[int] | None = None,
     ) -> SearchPage:
         """POST /rest/api/3/search/jql.
 
         Replaces the removed /rest/api/3/search (CHANGE-2046): pagination is
         token-based and the response carries no `total`, hence
         `approximate_count` for counts.
+
+        `reconcile_issues` asks Jira for read-after-write consistency on those
+        issue ids. Search is otherwise eventually consistent, so an issue that
+        changed a second ago can be missing from the results — which, for a
+        webhook-driven bot, means a notification that never arrives.
         """
         body: dict[str, Any] = {
             "jql": jql,
@@ -239,6 +245,8 @@ class JiraClient:
         }
         if next_page_token:
             body["nextPageToken"] = next_page_token
+        if reconcile_issues:
+            body["reconcileIssues"] = [int(value) for value in reconcile_issues][:50]
         payload = await self.request("POST", "/rest/api/3/search/jql", json=body)
         return SearchPage.model_validate(payload or {})
 

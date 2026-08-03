@@ -486,7 +486,7 @@ async def test_deleted_issue_probes_project_access(
     await run(session_factory, settings, event_id, sender)
 
     assert project_route.called
-    assert "видалено" in sender.sent[0][1]
+    assert "видалив(ла) задачу" in sender.sent[0][1]
 
 
 @respx.mock
@@ -654,3 +654,56 @@ async def test_a_deleted_filter_does_not_deliver(session_factory: Any, settings:
 
     assert sender.sent == []
     assert await deliveries(session_factory) == []
+
+
+@respx.mock
+async def test_the_jql_probe_asks_jira_for_read_after_write_consistency(
+    session_factory: Any, settings: Settings
+) -> None:
+    """Search is eventually consistent; without this the event is dropped."""
+    await setup_chat(session_factory, target_type="jql", target_value="status = Done")
+    search = respx.post(f"{settings.jira_api_base}/rest/api/3/search/jql").mock(
+        return_value=httpx.Response(200, json={"issues": [{"key": "PROJ-1"}], "isLast": True})
+    )
+    mock_issue(settings)
+    event_id = await store(session_factory, issue_updated_payload())
+    assert event_id is not None
+
+    sender = FakeSender()
+    await run(session_factory, settings, event_id, sender)
+
+    import json as _json
+
+    body = _json.loads(search.calls[0].request.content)
+    assert body["reconcileIssues"] == [10001]
+
+
+@respx.mock
+async def test_two_issues_never_share_a_cached_verdict(
+    session_factory: Any, settings: Settings
+) -> None:
+    """The cache key is a digest of (jql, issue), not a truncated hash."""
+    await setup_chat(session_factory, target_type="jql", target_value="status = Done")
+    respx.post(f"{settings.jira_api_base}/rest/api/3/search/jql").mock(
+        side_effect=[
+            httpx.Response(200, json={"issues": [], "isLast": True}),
+            httpx.Response(200, json={"issues": [{"key": "PROJ-2"}], "isLast": True}),
+        ]
+    )
+    respx.get(f"{settings.jira_api_base}/rest/api/3/issue/PROJ-2").mock(
+        return_value=httpx.Response(
+            200, json={"id": "10002", "key": "PROJ-2", "fields": {"summary": "друга"}}
+        )
+    )
+
+    first = await store(session_factory, issue_updated_payload(key="PROJ-1"))
+    second = await store(session_factory, issue_updated_payload(key="PROJ-2", changelog_id="9002"))
+    assert first is not None and second is not None
+
+    sender = FakeSender()
+    await run(session_factory, settings, first, sender)
+    await run(session_factory, settings, second, sender)
+
+    # The first issue did not match, the second did — no cross-contamination.
+    assert len(sender.sent) == 1
+    assert "PROJ-2" in sender.sent[0][1]

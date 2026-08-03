@@ -14,6 +14,7 @@ Three rules shape this module:
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -274,6 +275,7 @@ async def flush_batch(
         update_count=updates,
         comment_count=comments,
         actor_names=actor_names,
+        site_url=target.site_url or settings.jira_site_url,
     )
 
     send_result = await _send(target, card, issue_key, context)
@@ -315,7 +317,9 @@ async def _handle_target(
     if target.subscription.target_type in ("jql", "filter"):
         jql = await _subscription_jql(client, context.redis, target.subscription)
         jql_match = (
-            await _matches_jql(client, context.redis, jql, parsed.issue_key)
+            await _matches_jql(
+                client, context.redis, jql, parsed.issue_key, issue_id=parsed.issue_id
+            )
             if jql is not None
             else None
         )
@@ -421,7 +425,12 @@ async def _execute(
 
     client = _client_for(target, context)
     try:
-        card = await _build_card(client, parsed, actor_name=actor_name)
+        card = await _build_card(
+            client,
+            parsed,
+            actor_name=actor_name,
+            site_url=target.site_url or context.settings.jira_site_url,
+        )
     except JiraPermissionError:
         log.info(
             "permission_denied",
@@ -570,7 +579,7 @@ async def _finish(
 
 
 async def _build_card(
-    client: JiraClient, parsed: ParsedEvent, *, actor_name: str | None
+    client: JiraClient, parsed: ParsedEvent, *, actor_name: str | None, site_url: str = ""
 ) -> str | None:
     """Render the card from data read with the subscriber's own token."""
     happened_at = (
@@ -581,7 +590,7 @@ async def _build_card(
         # The issue is gone, so access is probed against its project instead.
         if parsed.project_key:
             await client.get_project(parsed.project_key)
-        return deleted_card(parsed.issue_key or "—", actor_name=actor_name)
+        return deleted_card(parsed.issue_key or "—", actor_name=actor_name, site_url=site_url)
 
     if parsed.issue_key is None:
         return None
@@ -592,7 +601,9 @@ async def _build_card(
     issue = Issue.model_validate(raw_issue)
 
     if parsed.group == "issue_created":
-        return created_card(issue, actor_name=actor_name, happened_at=happened_at)
+        return created_card(
+            issue, actor_name=actor_name, happened_at=happened_at, site_url=site_url
+        )
 
     if parsed.group == "comment":
         action = {
@@ -612,9 +623,16 @@ async def _build_card(
             body=body,
             action=action,
             happened_at=happened_at,
+            site_url=site_url,
         )
 
-    return update_card(issue, parsed.changes, actor_name=actor_name, happened_at=happened_at)
+    return update_card(
+        issue,
+        parsed.changes,
+        actor_name=actor_name,
+        happened_at=happened_at,
+        site_url=site_url,
+    )
 
 
 async def _subscription_jql(
@@ -647,24 +665,35 @@ async def _subscription_jql(
 
 
 async def _matches_jql(
-    client: JiraClient, redis: Redis, jql: str, issue_key: str | None
+    client: JiraClient,
+    redis: Redis,
+    jql: str,
+    issue_key: str | None,
+    *,
+    issue_id: str | None = None,
 ) -> bool | None:
     """Does the issue satisfy this subscription's JQL?
 
     Cached briefly: a burst of events on one issue would otherwise repeat the
-    same search for every subscriber.
+    same search for every subscriber. The issue id is handed to Jira as a
+    reconcile hint — without it the freshly changed issue may still be missing
+    from the index, and the event would be dropped as "not matched".
     """
     if issue_key is None:
         return False
 
-    cache_key = f"{_JQL_CACHE_PREFIX}{hash((jql, issue_key)) & 0xFFFFFFFF}"
+    digest = hashlib.sha256(f"{jql}|{issue_key}".encode()).hexdigest()[:16]
+    cache_key = f"{_JQL_CACHE_PREFIX}{digest}"
     cached = await redis.get(cache_key)
     if cached is not None:
         return cached in (b"1", "1")
 
     probe = f"({jql}) AND key = {issue_key}"
+    reconcile = [int(issue_id)] if issue_id and issue_id.isdigit() else None
     try:
-        page = await client.search_issues(probe, fields=["key"], max_results=1)
+        page = await client.search_issues(
+            probe, fields=["key"], max_results=1, reconcile_issues=reconcile
+        )
     except JiraPermissionError:
         return False
     except (JiraError, AccountRevokedError) as exc:
@@ -672,6 +701,10 @@ async def _matches_jql(
         return None
 
     matched = any(issue.key.upper() == issue_key.upper() for issue in page.issues)
+    if not matched:
+        # The most common source of "why is it silent": the issue simply does
+        # not satisfy the subscription right now.
+        log.info("jql_did_not_match", issue_key=issue_key, jql=jql[:200])
     await redis.set(cache_key, "1" if matched else "0", ex=JQL_CACHE_TTL_SEC)
     return matched
 

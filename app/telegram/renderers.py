@@ -202,37 +202,80 @@ def change_line(change: FieldChange) -> str:
     return f"{esc(field_label(change.field))}: {before} → <b>{after}</b>"
 
 
+def issue_facts(issue: Issue) -> list[str]:
+    """The block every event card ends with: what the issue looks like now.
+
+    Mirrors what people expect from a Jira notification — the change alone
+    rarely says enough to act on.
+    """
+    reporter = issue.fields.reporter.name if issue.fields.reporter else "—"
+    issue_type = issue.issue_type or "—"
+    priority = issue.priority_name or "—"
+    return [
+        f"<b>Назва:</b> {esc(issue.summary)}",
+        f"<b>Виконавець:</b> {esc(issue.assignee_name)}",
+        f"<b>Репортер:</b> {esc(reporter)}",
+        f"<b>Пріоритет:</b> {esc(priority)}",
+        f"<b>Тип:</b> {esc(issue_type)}",
+        f"<b>Статус:</b> {esc(issue.status_name)}",
+    ]
+
+
+def event_header(
+    emoji: str,
+    actor_name: str | None,
+    verb: str,
+    issue_key: str,
+    site_url: str = "",
+) -> str:
+    """`💬 Іванюк Арсен прокоментував(ла) SF-21321`, key linked when possible."""
+    key = (
+        f'<a href="{site_url}/browse/{issue_key}">{esc(issue_key)}</a>'
+        if site_url
+        else f"<b>{esc(issue_key)}</b>"
+    )
+    who = f"<b>{esc(actor_name)}</b> " if actor_name else ""
+    return f"{emoji} {who}{verb} {key}".replace("  ", " ")
+
+
 def update_card(
     issue: Issue,
     changes: Sequence[FieldChange],
     *,
     actor_name: str | None,
     happened_at: datetime | None = None,
+    site_url: str = "",
 ) -> str:
-    """Card for `jira:issue_updated`, listing what actually changed."""
-    lines = [f"{issue_emoji(issue)} <b>{esc(issue.key)}</b> · {esc(issue.summary)}", ""]
+    """Card for `jira:issue_updated`: what changed, then how things stand."""
+    lines = [
+        event_header(issue_emoji(issue), actor_name, "змінив(ла)", issue.key, site_url),
+        "",
+    ]
     lines.extend(change_line(change) for change in changes)
-    footer = _footer(actor_name, happened_at, verb="Змінив(ла)")
-    if footer:
-        lines.extend(["", footer])
+    lines.extend(["", *issue_facts(issue)])
+    timestamp = _timestamp(happened_at)
+    if timestamp:
+        lines.extend(["", timestamp])
     return "\n".join(lines)
 
 
 def created_card(
-    issue: Issue, *, actor_name: str | None, happened_at: datetime | None = None
+    issue: Issue,
+    *,
+    actor_name: str | None,
+    happened_at: datetime | None = None,
+    site_url: str = "",
 ) -> str:
     lines = [
-        f"{EVENT_TITLE_EMOJI['issue_created']} <b>{esc(issue.key)}</b> · {esc(issue.summary)}",
+        event_header(
+            EVENT_TITLE_EMOJI["issue_created"], actor_name, "створив(ла)", issue.key, site_url
+        ),
         "",
-        f"Статус: {STATUS_EMOJI.get(issue.status_category, '⚪')} {esc(issue.status_name)}",
-        f"Виконавець: {esc(issue.assignee_name)}",
+        *issue_facts(issue),
     ]
-    priority = issue.priority_name
-    if priority:
-        lines.append(f"Пріоритет: {PRIORITY_EMOJI.get(priority.lower(), '•')} {esc(priority)}")
-    footer = _footer(actor_name, happened_at, verb="Створив(ла)")
-    if footer:
-        lines.extend(["", footer])
+    timestamp = _timestamp(happened_at)
+    if timestamp:
+        lines.extend(["", timestamp])
     return "\n".join(lines)
 
 
@@ -243,45 +286,27 @@ def comment_card(
     body: object | None,
     action: str = "created",
     happened_at: datetime | None = None,
+    site_url: str = "",
 ) -> str:
     """Card for a comment. `body` is the raw ADF node, or None when deleted."""
     verb = {
         "created": "прокоментував(ла)",
-        "updated": "змінив(ла) коментар",
-        "deleted": "видалив(ла) коментар",
+        "updated": "змінив(ла) коментар у",
+        "deleted": "видалив(ла) коментар у",
     }[action]
     lines = [
-        f"{EVENT_TITLE_EMOJI['comment']} <b>{esc(issue.key)}</b> · {esc(issue.summary)}",
+        event_header(EVENT_TITLE_EMOJI["comment"], author_name, verb, issue.key, site_url),
         "",
-        f"<b>{esc(author_name or '—')}</b> {verb}:"
-        if action == "created"
-        else f"<b>{esc(author_name or '—')}</b> {verb}",
     ]
     if body is not None:
         rendered = render_adf(body, MAX_COMMENT_LEN)
         if rendered:
-            lines.append(rendered)
-    footer = _footer(None, happened_at, verb="")
-    if footer:
-        lines.extend(["", footer])
+            lines.extend([f"<b>Коментар:</b> {rendered}", ""])
+    lines.extend(issue_facts(issue))
+    timestamp = _timestamp(happened_at)
+    if timestamp:
+        lines.extend(["", timestamp])
     return "\n".join(lines)
-
-
-def deleted_card(issue_key: str, *, actor_name: str | None) -> str:
-    """Deleted issues cannot be fetched, so only the key is known."""
-    lines = [f"{EVENT_TITLE_EMOJI['issue_deleted']} <b>{esc(issue_key)}</b> — задачу видалено"]
-    if actor_name:
-        lines.extend(["", f"<i>Видалив(ла): {esc(actor_name)}</i>"])
-    return "\n".join(lines)
-
-
-def _footer(actor_name: str | None, happened_at: datetime | None, *, verb: str) -> str:
-    parts = []
-    if actor_name and verb:
-        parts.append(f"{verb}: {esc(actor_name)}")
-    if happened_at is not None:
-        parts.append(happened_at.strftime("%d.%m %H:%M"))
-    return f"<i>{' · '.join(parts)}</i>" if parts else ""
 
 
 def batched_card(
@@ -291,24 +316,32 @@ def batched_card(
     update_count: int,
     comment_count: int,
     actor_names: Sequence[str],
+    site_url: str = "",
 ) -> str:
     """One card for a batching window: merged changes plus a short tally."""
-    lines = [f"{issue_emoji(issue)} <b>{esc(issue.key)}</b> · {esc(issue.summary)}", ""]
+    who = ", ".join(actor_names[:3]) if actor_names else None
+    lines = [
+        event_header(issue_emoji(issue), who, "оновив(ла)", issue.key, site_url),
+        "",
+    ]
     if changes:
         lines.extend(change_line(change) for change in changes)
     if comment_count:
         lines.append(f"💬 нових коментарів: {comment_count}")
-    if not changes and not comment_count:
-        lines.append(
-            f"Статус: {STATUS_EMOJI.get(issue.status_category, '⚪')} {esc(issue.status_name)}"
-        )
+    lines.extend(["", *issue_facts(issue)])
 
-    tail: list[str] = []
     total = update_count + comment_count
     if total > 1:
-        tail.append(f"змін: {total}")
-    if actor_names:
-        tail.append(", ".join(esc(name) for name in actor_names[:3]))
-    if tail:
-        lines.extend(["", f"<i>{' · '.join(tail)}</i>"])
+        lines.extend(["", f"<i>змін: {total}</i>"])
     return "\n".join(lines)
+
+
+def deleted_card(issue_key: str, *, actor_name: str | None, site_url: str = "") -> str:
+    """Deleted issues cannot be fetched, so only the key is known."""
+    return event_header(
+        EVENT_TITLE_EMOJI["issue_deleted"], actor_name, "видалив(ла) задачу", issue_key, site_url
+    )
+
+
+def _timestamp(happened_at: datetime | None) -> str:
+    return f"<i>{happened_at.strftime('%d.%m %H:%M')}</i>" if happened_at else ""
