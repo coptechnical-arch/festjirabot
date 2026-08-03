@@ -8,9 +8,12 @@ from __future__ import annotations
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, Message
 
 from app.i18n import t
+from app.logging_setup import get_logger
+
+log = get_logger(__name__)
 
 
 def build() -> Router:
@@ -24,6 +27,17 @@ def build() -> Router:
     async def cmd_cancel(message: Message, state: FSMContext) -> None:
         await state.clear()
         await message.answer(t("cancelled"))
+
+    @router.callback_query(F.data)
+    async def stale_button(callback: CallbackQuery) -> None:
+        """Nothing matched this button.
+
+        Almost always a keyboard from a dialog that has already finished (or
+        from a previous version of the bot): answering is what makes the
+        difference between "broken" and "expired".
+        """
+        log.info("stale_callback", data=(callback.data or "")[:32])
+        await callback.answer(t("button_expired"), show_alert=True)
 
     @router.message(F.text.startswith("/"))
     async def unknown_command(message: Message) -> None:

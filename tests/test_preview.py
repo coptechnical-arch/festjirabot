@@ -175,7 +175,7 @@ async def test_a_mentioned_key_is_previewed(
     text = session.texts[0]
     assert "FEST-123" in text
     assert "Не працює логін" in text
-    assert "👤 Іван Петренко" in text
+    assert "<b>Виконавець:</b> Іван Петренко" in text
     # It replies to the message that mentioned the key.
     assert session.calls[0].reply_parameters is not None
 

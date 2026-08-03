@@ -16,9 +16,9 @@ MESSAGES: Final[dict[str, str]] = {
     "error_generic": "Щось пішло не так. Спробуй ще раз трохи згодом.",
     "not_connected": "Цей чат ще не підключений до Jira.\nВиконай /connect, щоб авторизуватися.",
     "callback_not_yours": "Ця кнопка призначена для того, хто почав дію.",
+    "button_expired": ("Ця кнопка вже неактивна — діалог завершено. Почни команду заново."),
     "btn_cancel": "Скасувати",
     "btn_confirm": "Підтвердити",
-    "btn_open_in_jira": "Відкрити в Jira",
     "btn_connect": "Підключити Jira",
     "btn_understand_connect": "Розумію, підключити",
     "btn_disconnect_confirm": "Так, відключити",
@@ -178,6 +178,7 @@ MESSAGES: Final[dict[str, str]] = {
     "btn_quiet_hours": "Тихі години",
     "btn_timezone": "Таймзона",
     "btn_subscriptions": "Налаштування підписок",
+    "btn_card_fields": "Поля в повідомленнях",
     "btn_back": "‹ Назад",
     "btn_hide_own": "Не показувати мої зміни",
     "btn_show_own": "Показувати мої зміни",
@@ -189,6 +190,7 @@ MESSAGES: Final[dict[str, str]] = {
     "settings_chat": (
         "<b>Налаштування чату</b>\n\n"
         "Прев'ю задач: {preview}\n"
+        "Поля в повідомленнях: {fields}\n"
         "Тихі години: {quiet}\n"
         "Таймзона: {timezone}"
     ),
@@ -203,6 +205,11 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "settings_timezone_invalid": "Такої таймзони немає. Приклад: <code>Europe/Kyiv</code>.",
     "settings_pick_subscription": "Яку підписку налаштувати?",
+    "settings_card_fields_prompt": (
+        "Які поля показувати в повідомленнях і в прев'ю задач?\n\n"
+        "Познач потрібні й натисни «Готово»."
+    ),
+    "settings_card_fields_saved": "✅ Поля в повідомленнях: {summary}",
     "settings_subscription": (
         "<b>Підписка:</b> <code>{target}</code>\n\n"
         "Події: {events}\n"

@@ -30,7 +30,6 @@ from app.jira.schemas import DEFAULT_ISSUE_FIELDS, Issue
 from app.jira.tokens import AccountRevokedError
 from app.logging_setup import get_logger
 from app.telegram.handlers.jira_deps import context_for_chat
-from app.telegram.keyboards import open_issue_keyboard
 from app.telegram.renderers import compact_issue_card
 
 log = get_logger(__name__)
@@ -68,6 +67,7 @@ def build() -> Router:
             chat = await chats_repo.get_by_telegram_id(session, message.chat.id)
             if chat is None or not chat.issue_preview_enabled or not chat.is_connected:
                 return
+            fields = chat.card_fields
 
         context = await context_for_chat(message.chat.id, settings, session_factory, http)
         if context is None:
@@ -89,10 +89,8 @@ def build() -> Router:
                 continue
 
             issue = Issue.model_validate(raw)
-            await message.reply(
-                compact_issue_card(issue, context.site_url),
-                reply_markup=open_issue_keyboard(issue.browse_url(context.site_url)),
-            )
+            # The key in the card is a link, so no button is needed.
+            await message.reply(compact_issue_card(issue, context.site_url, fields))
 
     return router
 

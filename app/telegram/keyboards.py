@@ -57,12 +57,6 @@ def disconnect_confirm_keyboard(user_id: int) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def open_issue_keyboard(url: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text=t("btn_open_in_jira"), url=url)]]
-    )
-
-
 class PresetCallback(CallbackData, prefix="preset"):
     """One of the ready-made /issues queries."""
 
@@ -178,6 +172,7 @@ def settings_keyboard(*, preview_enabled: bool) -> InlineKeyboardMarkup:
     )
     builder.button(text=t("btn_quiet_hours"), callback_data=SettingsCallback(action="quiet"))
     builder.button(text=t("btn_timezone"), callback_data=SettingsCallback(action="timezone"))
+    builder.button(text=t("btn_card_fields"), callback_data=SettingsCallback(action="fields"))
     builder.button(text=t("btn_subscriptions"), callback_data=SettingsCallback(action="subs"))
     builder.adjust(1)
     return builder.as_markup()
@@ -349,4 +344,32 @@ def watch_filters_keyboard(page: FilterPage, *, page_size: int) -> InlineKeyboar
         )
     if navigation:
         builder.row(*navigation)
+    return builder.as_markup()
+
+
+class CardFieldToggleCallback(CallbackData, prefix="cf"):
+    """One checkbox of the "what a card shows" screen."""
+
+    key: str
+
+
+class CardFieldBulkCallback(CallbackData, prefix="cfb"):
+    action: str  # all | none | done
+
+
+def card_fields_keyboard(selected: set[str] | list[str]) -> InlineKeyboardMarkup:
+    from app.telegram.card_fields import CARD_FIELDS
+
+    chosen = set(selected)
+    builder = InlineKeyboardBuilder()
+    for field in CARD_FIELDS:
+        mark = "✅" if field.key in chosen else "☐"
+        builder.button(
+            text=f"{mark} {field.label}",
+            callback_data=CardFieldToggleCallback(key=field.key),
+        )
+    builder.button(text=t("btn_select_all"), callback_data=CardFieldBulkCallback(action="all"))
+    builder.button(text=t("btn_select_none"), callback_data=CardFieldBulkCallback(action="none"))
+    builder.button(text=t("btn_done"), callback_data=CardFieldBulkCallback(action="done"))
+    builder.adjust(1)
     return builder.as_markup()

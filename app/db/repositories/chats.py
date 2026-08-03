@@ -99,3 +99,9 @@ async def set_quiet_hours(
 async def set_timezone(session: AsyncSession, chat: Chat, timezone: str) -> None:
     chat.timezone = timezone
     await session.flush()
+
+
+async def set_card_fields(session: AsyncSession, chat: Chat, fields: list[str]) -> None:
+    """Which issue fields this chat's cards show."""
+    chat.card_fields = fields
+    await session.flush()

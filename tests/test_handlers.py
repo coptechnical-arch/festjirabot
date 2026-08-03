@@ -413,3 +413,15 @@ async def test_status_explains_a_missing_webhook_scope(
     await feed_update(dispatcher, bot, message_update("/status").model_dump(mode="json"))
 
     assert "/connect" in session.texts[0]
+
+
+async def test_a_button_from_a_finished_dialog_says_so(bot_env: Any) -> None:
+    """Silence on a stale keyboard is indistinguishable from a broken bot."""
+    dispatcher, bot, session = bot_env
+
+    await feed_update(
+        dispatcher, bot, callback_update("wevt:no-such-flow").model_dump(mode="json")
+    )
+
+    assert session.method_names() == ["AnswerCallbackQuery"]
+    assert "неактивна" in session.calls[0].text

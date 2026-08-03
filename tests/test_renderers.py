@@ -62,12 +62,13 @@ def test_card_can_include_the_description() -> None:
     assert card.endswith("деталі")
 
 
-def test_compact_card_is_two_lines_with_a_link() -> None:
+def test_compact_card_links_the_key_and_lists_the_chosen_fields() -> None:
     card = compact_issue_card(make_issue(), SITE)
     lines = card.split("\n")
-    assert len(lines) == 2
     assert f'<a href="{SITE}/browse/PROJ-123">PROJ-123</a>' in lines[0]
-    assert "👤 Іван Петренко" in lines[1]
+    assert "<b>Виконавець:</b> Іван Петренко" in lines
+    # The summary lives in the header, so the block does not repeat it.
+    assert not any(line.startswith("<b>Назва:") for line in lines)
 
 
 def test_list_groups_by_status_and_counts() -> None:

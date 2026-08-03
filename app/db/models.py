@@ -115,6 +115,8 @@ class Chat(Base):
     issue_preview_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="true"
     )
+    # Which issue fields the cards in this chat show; NULL = the defaults.
+    card_fields: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     quiet_hours_start: Mapped[int | None] = mapped_column(SmallInteger)
     quiet_hours_end: Mapped[int | None] = mapped_column(SmallInteger)
     timezone: Mapped[str] = mapped_column(Text, nullable=False, server_default="Europe/Kyiv")

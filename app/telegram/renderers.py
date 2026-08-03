@@ -12,6 +12,7 @@ from datetime import datetime
 from app.jira.adf import render_adf
 from app.jira.schemas import Issue
 from app.pipeline.inbox import FieldChange
+from app.telegram import card_fields
 
 # Status category -> indicator. Jira exposes only three category keys.
 STATUS_EMOJI = {
@@ -93,16 +94,15 @@ def issue_card(issue: Issue, *, with_description: bool = False) -> str:
     return "\n".join(lines)
 
 
-def compact_issue_card(issue: Issue, site_url: str) -> str:
-    """One-glance card used when a key is mentioned in a chat."""
-    parts = [f"{issue_emoji(issue)} {issue_link(issue, site_url)} · {esc(issue.summary)}"]
-    details = [f"{STATUS_EMOJI.get(issue.status_category, '⚪')} {esc(issue.status_name)}"]
-    details.append(f"👤 {esc(issue.assignee_name)}")
-    priority = issue.priority_name
-    if priority:
-        details.append(f"{PRIORITY_EMOJI.get(priority.lower(), '•')} {esc(priority)}")
-    parts.append(" · ".join(details))
-    return "\n".join(parts)
+def compact_issue_card(issue: Issue, site_url: str, fields: Sequence[str] | None = None) -> str:
+    """One-glance card used when a key is mentioned in a chat.
+
+    Uses the same field selection as notifications, minus the summary, which
+    already sits in the header line.
+    """
+    lines = [f"{issue_emoji(issue)} {issue_link(issue, site_url)} · {esc(issue.summary)}"]
+    lines.extend(line for line in issue_facts(issue, fields) if not line.startswith("<b>Назва:"))
+    return "\n".join(lines)
 
 
 def issue_list(
@@ -202,22 +202,16 @@ def change_line(change: FieldChange) -> str:
     return f"{esc(field_label(change.field))}: {before} → <b>{after}</b>"
 
 
-def issue_facts(issue: Issue) -> list[str]:
+def issue_facts(issue: Issue, fields: Sequence[str] | None = None) -> list[str]:
     """The block every event card ends with: what the issue looks like now.
 
-    Mirrors what people expect from a Jira notification — the change alone
-    rarely says enough to act on.
+    The change alone rarely says enough to act on. Which fields appear is a
+    chat-level choice; `None` means the defaults.
     """
-    reporter = issue.fields.reporter.name if issue.fields.reporter else "—"
-    issue_type = issue.issue_type or "—"
-    priority = issue.priority_name or "—"
     return [
-        f"<b>Назва:</b> {esc(issue.summary)}",
-        f"<b>Виконавець:</b> {esc(issue.assignee_name)}",
-        f"<b>Репортер:</b> {esc(reporter)}",
-        f"<b>Пріоритет:</b> {esc(priority)}",
-        f"<b>Тип:</b> {esc(issue_type)}",
-        f"<b>Статус:</b> {esc(issue.status_name)}",
+        f"<b>{card_fields.FIELDS_BY_KEY[key].label}:</b> "
+        f"{esc(card_fields.FIELDS_BY_KEY[key].value(issue))}"
+        for key in card_fields.selected(fields)
     ]
 
 
@@ -246,6 +240,7 @@ def update_card(
     actor_name: str | None,
     happened_at: datetime | None = None,
     site_url: str = "",
+    fields: Sequence[str] | None = None,
 ) -> str:
     """Card for `jira:issue_updated`: what changed, then how things stand."""
     lines = [
@@ -253,7 +248,7 @@ def update_card(
         "",
     ]
     lines.extend(change_line(change) for change in changes)
-    lines.extend(["", *issue_facts(issue)])
+    lines.extend(["", *issue_facts(issue, fields)])
     timestamp = _timestamp(happened_at)
     if timestamp:
         lines.extend(["", timestamp])
@@ -266,6 +261,7 @@ def created_card(
     actor_name: str | None,
     happened_at: datetime | None = None,
     site_url: str = "",
+    fields: Sequence[str] | None = None,
 ) -> str:
     """`🟢 Нова халтурка LOKAL-3927 від zzhenka@gmail.com`.
 
@@ -277,7 +273,7 @@ def created_card(
     lines = [
         f"{EVENT_TITLE_EMOJI['issue_created']} Нова халтурка {key}{author}",
         "",
-        *issue_facts(issue),
+        *issue_facts(issue, fields),
     ]
     timestamp = _timestamp(happened_at)
     if timestamp:
@@ -293,6 +289,7 @@ def comment_card(
     action: str = "created",
     happened_at: datetime | None = None,
     site_url: str = "",
+    fields: Sequence[str] | None = None,
 ) -> str:
     """Card for a comment. `body` is the raw ADF node, or None when deleted."""
     verb = {
@@ -308,7 +305,7 @@ def comment_card(
         rendered = render_adf(body, MAX_COMMENT_LEN)
         if rendered:
             lines.extend([f"<b>Коментар:</b> {rendered}", ""])
-    lines.extend(issue_facts(issue))
+    lines.extend(issue_facts(issue, fields))
     timestamp = _timestamp(happened_at)
     if timestamp:
         lines.extend(["", timestamp])
@@ -323,6 +320,7 @@ def batched_card(
     comment_count: int,
     actor_names: Sequence[str],
     site_url: str = "",
+    fields: Sequence[str] | None = None,
 ) -> str:
     """One card for a batching window: merged changes plus a short tally."""
     who = ", ".join(actor_names[:3]) if actor_names else None
@@ -334,7 +332,7 @@ def batched_card(
         lines.extend(change_line(change) for change in changes)
     if comment_count:
         lines.append(f"💬 нових коментарів: {comment_count}")
-    lines.extend(["", *issue_facts(issue)])
+    lines.extend(["", *issue_facts(issue, fields)])
 
     total = update_count + comment_count
     if total > 1:

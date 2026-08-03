@@ -19,13 +19,16 @@ from app.i18n import t
 from app.logging_setup import get_logger
 from app.pipeline.quiet import resolve_zone
 from app.queue import JobEnqueuer, enqueue_webhook_sync
-from app.telegram import event_options
+from app.telegram import card_fields, event_options
 from app.telegram.handlers.deps import chat_payload
 from app.telegram.keyboards import (
+    CardFieldBulkCallback,
+    CardFieldToggleCallback,
     EventBulkCallback,
     EventToggleCallback,
     SettingsCallback,
     SubscriptionSettingsCallback,
+    card_fields_keyboard,
     event_checkbox_keyboard,
     settings_keyboard,
     subscription_list_keyboard,
@@ -76,6 +79,18 @@ def build() -> Router:
             await state.set_state(SettingsStates.entering_timezone)
             await callback.answer()
             await message.answer(t("settings_timezone_prompt"))
+            return
+        if action == "fields":
+            async with session_scope(session_factory) as session:
+                chat = await chats_repo.get_by_telegram_id(session, message.chat.id)
+                selection = card_fields.selected(chat.card_fields if chat else None)
+            await state.update_data(card_fields=selection)
+            await state.set_state(SettingsStates.choosing_card_fields)
+            await callback.answer()
+            await message.answer(
+                t("settings_card_fields_prompt"),
+                reply_markup=card_fields_keyboard(selection),
+            )
             return
 
         async with session_scope(session_factory) as session:
@@ -143,6 +158,66 @@ def build() -> Router:
             text, markup = _render_chat_settings(chat)
 
         await state.clear()
+        await message.answer(text, reply_markup=markup)
+
+    @router.callback_query(
+        CardFieldToggleCallback.filter(), StateFilter(SettingsStates.choosing_card_fields)
+    )
+    async def on_card_field_toggle(
+        callback: CallbackQuery,
+        callback_data: CardFieldToggleCallback,
+        state: FSMContext,
+    ) -> None:
+        message = callback.message
+        if not isinstance(message, Message):
+            await callback.answer()
+            return
+
+        data = await state.get_data()
+        selection = set(data.get("card_fields") or ())
+        selection.symmetric_difference_update({callback_data.key})
+        await state.update_data(card_fields=sorted(selection))
+
+        await callback.answer()
+        await message.edit_reply_markup(reply_markup=card_fields_keyboard(selection))
+
+    @router.callback_query(
+        CardFieldBulkCallback.filter(), StateFilter(SettingsStates.choosing_card_fields)
+    )
+    async def on_card_field_bulk(
+        callback: CallbackQuery,
+        callback_data: CardFieldBulkCallback,
+        state: FSMContext,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        message = callback.message
+        if not isinstance(message, Message):
+            await callback.answer()
+            return
+
+        data = await state.get_data()
+        selection = set(data.get("card_fields") or ())
+
+        if callback_data.action in ("all", "none"):
+            selection = (
+                {field.key for field in card_fields.CARD_FIELDS}
+                if callback_data.action == "all"
+                else set()
+            )
+            await state.update_data(card_fields=sorted(selection))
+            await callback.answer()
+            await message.edit_reply_markup(reply_markup=card_fields_keyboard(selection))
+            return
+
+        chosen = card_fields.selected(sorted(selection))
+        async with session_scope(session_factory) as session:
+            chat = await chats_repo.upsert(session, **chat_payload(message))
+            await chats_repo.set_card_fields(session, chat, chosen)
+            text, markup = _render_chat_settings(chat)
+
+        await state.clear()
+        await callback.answer()
+        await message.answer(t("settings_card_fields_saved", summary=card_fields.describe(chosen)))
         await message.answer(text, reply_markup=markup)
 
     @router.callback_query(SubscriptionSettingsCallback.filter())
@@ -331,6 +406,7 @@ class SettingsStates(StatesGroup):
     entering_timezone = State()
     entering_fields = State()
     choosing_events = State()
+    choosing_card_fields = State()
 
 
 def parse_quiet_hours(raw: str) -> tuple[int | None, int | None] | None:
@@ -364,6 +440,7 @@ def _render_chat_settings(chat: Chat) -> tuple[str, InlineKeyboardMarkup]:
     text = t(
         "settings_chat",
         preview="увімкнено ✅" if chat.issue_preview_enabled else "вимкнено ⛔",
+        fields=card_fields.describe(chat.card_fields),
         quiet=quiet,
         timezone=chat.timezone,
     )

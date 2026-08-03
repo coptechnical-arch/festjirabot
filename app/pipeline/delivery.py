@@ -38,7 +38,6 @@ from app.pipeline import batcher
 from app.pipeline.inbox import ParsedEvent, get_event, parse_event
 from app.pipeline.matcher import Decision, changed_summary, decide
 from app.pipeline.quiet import is_quiet, seconds_until_end
-from app.telegram.keyboards import open_issue_keyboard
 from app.telegram.renderers import (
     batched_card,
     comment_card,
@@ -94,6 +93,7 @@ class _Target:
     timezone: str
     cloud_id: str | None = None
     site_url: str = ""
+    card_fields: list[str] | None = None
 
 
 @dataclass(slots=True)
@@ -276,6 +276,7 @@ async def flush_batch(
         comment_count=comments,
         actor_names=actor_names,
         site_url=target.site_url or settings.jira_site_url,
+        fields=target.card_fields,
     )
 
     send_result = await _send(target, card, issue_key, context)
@@ -430,6 +431,7 @@ async def _execute(
             parsed,
             actor_name=actor_name,
             site_url=target.site_url or context.settings.jira_site_url,
+            fields=target.card_fields,
         )
     except JiraPermissionError:
         log.info(
@@ -522,6 +524,7 @@ def _make_target(subscription: Subscription) -> _Target:
         timezone=chat.timezone,
         cloud_id=chat.jira_account.cloud_id if chat.jira_account else None,
         site_url=(chat.jira_account.site_url or "") if chat.jira_account else "",
+        card_fields=chat.card_fields,
     )
 
 
@@ -539,11 +542,8 @@ def _postponable(context: _Context) -> bool:
 
 
 async def _send(target: _Target, card: str, issue_key: str | None, context: _Context) -> SendResult:
-    site_url = target.site_url or context.settings.jira_site_url
-    markup = (
-        open_issue_keyboard(f"{site_url}/browse/{issue_key}") if issue_key and site_url else None
-    )
-    return await context.sender.send_message(target.telegram_chat_id, card, reply_markup=markup)
+    # No button: the issue key in the card header is already a link.
+    return await context.sender.send_message(target.telegram_chat_id, card)
 
 
 async def _load_deferred(
@@ -579,7 +579,12 @@ async def _finish(
 
 
 async def _build_card(
-    client: JiraClient, parsed: ParsedEvent, *, actor_name: str | None, site_url: str = ""
+    client: JiraClient,
+    parsed: ParsedEvent,
+    *,
+    actor_name: str | None,
+    site_url: str = "",
+    fields: list[str] | None = None,
 ) -> str | None:
     """Render the card from data read with the subscriber's own token."""
     happened_at = (
@@ -602,7 +607,11 @@ async def _build_card(
 
     if parsed.group == "issue_created":
         return created_card(
-            issue, actor_name=actor_name, happened_at=happened_at, site_url=site_url
+            issue,
+            actor_name=actor_name,
+            happened_at=happened_at,
+            site_url=site_url,
+            fields=fields,
         )
 
     if parsed.group == "comment":
@@ -624,6 +633,7 @@ async def _build_card(
             action=action,
             happened_at=happened_at,
             site_url=site_url,
+            fields=fields,
         )
 
     return update_card(
@@ -632,6 +642,7 @@ async def _build_card(
         actor_name=actor_name,
         happened_at=happened_at,
         site_url=site_url,
+        fields=fields,
     )
 
 

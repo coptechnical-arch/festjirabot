@@ -331,3 +331,64 @@ async def test_another_chats_subscription_cannot_be_edited(
         assert untouched is not None
         assert untouched.enabled
     assert session.method_names() == ["AnswerCallbackQuery"]
+
+
+# --- fields shown on a card -------------------------------------------
+
+
+async def test_card_fields_can_be_added_and_removed(bot_env: Any, session_factory: Any) -> None:
+    from app.telegram.keyboards import CardFieldBulkCallback, CardFieldToggleCallback
+
+    dispatcher, bot, session = bot_env
+    await _chat(session_factory)
+
+    await feed_update(
+        dispatcher,
+        bot,
+        callback_update(SettingsCallback(action="fields").pack()).model_dump(mode="json"),
+    )
+    labels = [b.text for row in session.calls[-1].reply_markup.inline_keyboard for b in row]
+    assert "✅ Репортер" in labels  # on by default
+    assert "☐ Дедлайн" in labels  # off by default
+
+    # Drop the reporter, add the due date.
+    await feed_update(
+        dispatcher,
+        bot,
+        callback_update(CardFieldToggleCallback(key="reporter").pack(), update_id=3).model_dump(
+            mode="json"
+        ),
+    )
+    await feed_update(
+        dispatcher,
+        bot,
+        callback_update(CardFieldToggleCallback(key="duedate").pack(), update_id=4).model_dump(
+            mode="json"
+        ),
+    )
+    await feed_update(
+        dispatcher,
+        bot,
+        callback_update(CardFieldBulkCallback(action="done").pack(), update_id=5).model_dump(
+            mode="json"
+        ),
+    )
+
+    chat = await _reload(session_factory)
+    assert chat.card_fields is not None
+    assert "reporter" not in chat.card_fields
+    assert "duedate" in chat.card_fields
+    assert "summary" in chat.card_fields
+
+
+async def test_the_chat_screen_lists_the_chosen_fields(bot_env: Any, session_factory: Any) -> None:
+    dispatcher, bot, session = bot_env
+    chat = await _chat(session_factory)
+    async with session_scope(session_factory) as db:
+        stored = await chats_repo.get_by_telegram_id(db, chat.telegram_chat_id)
+        assert stored is not None
+        await chats_repo.set_card_fields(db, stored, ["summary", "status"])
+
+    await feed_update(dispatcher, bot, message_update("/settings").model_dump(mode="json"))
+
+    assert "Поля в повідомленнях: Назва, Статус" in session.texts[0]
