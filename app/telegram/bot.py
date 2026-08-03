@@ -83,12 +83,26 @@ BOT_COMMANDS: list[tuple[str, str]] = [
 
 
 async def publish_commands(bot: Bot) -> None:
-    """Register the command menu so Telegram can autocomplete it."""
-    from aiogram.types import BotCommand
+    """Register the command menu for private chats and for groups.
 
-    await bot.set_my_commands(
-        [
-            BotCommand(command=command, description=description)
-            for command, description in BOT_COMMANDS
-        ]
+    Telegram keeps a separate command list per scope: without an explicit
+    group scope the menu simply does not appear when someone types "/" in a
+    group, which is where most of this bot is used.
+    """
+    from aiogram.types import (
+        BotCommand,
+        BotCommandScopeAllGroupChats,
+        BotCommandScopeAllPrivateChats,
+        BotCommandScopeDefault,
     )
+
+    commands = [
+        BotCommand(command=command, description=description)
+        for command, description in BOT_COMMANDS
+    ]
+    for scope in (
+        BotCommandScopeDefault(),
+        BotCommandScopeAllPrivateChats(),
+        BotCommandScopeAllGroupChats(),
+    ):
+        await bot.set_my_commands(commands, scope=scope)
