@@ -136,7 +136,7 @@ fly deploy
 - [x] **M1** — OAuth 3LO, `/start`, `/connect`, `/disconnect`, `/status`
 - [x] **M2** — Jira-клієнт, ADF-рендерер, `/issues`, `/filters`
 - [x] **M3** — вебхуки, підписки, доставка
-- [ ] M4 — налаштування шуму
+- [x] **M4** — налаштування шуму
 - [ ] M5 — регулярні звіти
 - [ ] M6 — issue preview
 - [ ] M7 — продакшн

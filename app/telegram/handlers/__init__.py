@@ -14,6 +14,7 @@ def build_router() -> Router:
         disconnect,
         filters,
         issues,
+        settings,
         start,
         status,
         watch,
@@ -30,5 +31,6 @@ def build_router() -> Router:
     root.include_router(issues.build())
     root.include_router(filters.build())
     root.include_router(watch.build())
+    root.include_router(settings.build())
     root.include_router(common.build())
     return root

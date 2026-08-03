@@ -18,6 +18,8 @@ from app.http import create_http_client
 from app.jira.oauth_service import complete_connect
 from app.jira.webhook_service import ensure_registered, renew
 from app.logging_setup import configure_logging, get_logger
+from app.pipeline.delivery import deliver_later as run_deferred
+from app.pipeline.delivery import flush_batch as run_flush
 from app.pipeline.delivery import process_event as run_event
 from app.telegram.bot import create_bot, create_dispatcher, feed_update
 from app.telegram.sender import TelegramSender
@@ -50,15 +52,38 @@ async def complete_oauth(ctx: dict[str, Any], state: str, code: str) -> str:
 
 async def process_event(ctx: dict[str, Any], event_id: int) -> str:
     """Match a stored Jira event against subscriptions and deliver it."""
-    result = await run_event(
-        event_id,
-        settings=ctx["settings"],
-        session_factory=ctx["session_factory"],
-        http=ctx["http"],
-        redis=ctx["redis"],
-        sender=ctx["sender"],
+    result = await run_event(event_id, **_pipeline_kwargs(ctx))
+    return (
+        f"sent={result.sent} skipped={result.skipped} "
+        f"deferred={result.deferred} batched={result.batched} failed={result.failed}"
     )
-    return f"sent={result.sent} skipped={result.skipped} failed={result.failed}"
+
+
+def _pipeline_kwargs(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Shared dependencies for every pipeline entry point."""
+    return {
+        "settings": ctx["settings"],
+        "session_factory": ctx["session_factory"],
+        "http": ctx["http"],
+        "redis": ctx["redis"],
+        "sender": ctx["sender"],
+        # arq's Redis doubles as the job queue for deferred work.
+        "queue": ctx["redis"],
+    }
+
+
+async def deliver_later(
+    ctx: dict[str, Any], event_id: int, subscription_id: int, delivery_id: int
+) -> str:
+    """Resume a delivery that quiet hours postponed."""
+    return await run_deferred(event_id, subscription_id, delivery_id, **_pipeline_kwargs(ctx))
+
+
+async def flush_batch(
+    ctx: dict[str, Any], chat_db_id: int, subscription_id: int, issue_key: str
+) -> str:
+    """Send the merged card for one batching window."""
+    return await run_flush(chat_db_id, subscription_id, issue_key, **_pipeline_kwargs(ctx))
 
 
 async def refresh_webhooks(ctx: dict[str, Any]) -> str:
@@ -131,6 +156,8 @@ class WorkerSettings:
         process_telegram_update,
         complete_oauth,
         process_event,
+        deliver_later,
+        flush_batch,
         refresh_webhooks,
     ]
     cron_jobs: ClassVar[list[Any]] = [

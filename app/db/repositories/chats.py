@@ -79,3 +79,22 @@ async def mark_blocked(session: AsyncSession, telegram_chat_id: int) -> None:
 async def count_chats_using_account(session: AsyncSession, jira_account_id: int) -> int:
     result = await session.execute(select(Chat.id).where(Chat.jira_account_id == jira_account_id))
     return len(result.scalars().all())
+
+
+async def set_preview(session: AsyncSession, chat: Chat, enabled: bool) -> None:
+    chat.issue_preview_enabled = enabled
+    await session.flush()
+
+
+async def set_quiet_hours(
+    session: AsyncSession, chat: Chat, start: int | None, end: int | None
+) -> None:
+    """Both bounds together: one without the other means no window."""
+    chat.quiet_hours_start = start
+    chat.quiet_hours_end = end
+    await session.flush()
+
+
+async def set_timezone(session: AsyncSession, chat: Chat, timezone: str) -> None:
+    chat.timezone = timezone
+    await session.flush()

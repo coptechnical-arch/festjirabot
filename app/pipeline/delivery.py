@@ -1,18 +1,22 @@
-"""Turning one stored event into messages.
+"""Turning stored events into messages.
 
-Two rules shape this module:
+Three rules shape this module:
 
 * the webhook arrives with *application* permissions, so every card is built
   from a fresh read made with the **subscriber's** token — a 403/404 there
   means the person may not see the issue and nothing is sent;
 * a job may be retried at any point, so each (event, subscription) pair is
-  claimed in `deliveries` before any message goes out.
+  claimed in `deliveries` before any message goes out;
+* delivery can be postponed — by quiet hours, or by a batching window that
+  merges a burst of edits into one card. Both paths reuse the claim made on
+  the first pass, so postponing never duplicates or loses a message.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any, Protocol
 
 import httpx
 from redis.asyncio import Redis
@@ -20,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.db.base import session_scope
-from app.db.models import Chat, Subscription
+from app.db.models import Subscription
 from app.db.repositories import chats as chats_repo
 from app.db.repositories import deliveries as deliveries_repo
 from app.db.repositories import subscriptions as subs_repo
@@ -29,16 +33,33 @@ from app.jira.client import JiraClient, JiraError, JiraPermissionError
 from app.jira.schemas import ISSUE_FIELDS_WITH_DESCRIPTION, Issue
 from app.jira.tokens import AccountRevokedError, DbTokenProvider
 from app.logging_setup import get_logger
+from app.pipeline import batcher
 from app.pipeline.inbox import ParsedEvent, get_event, parse_event
 from app.pipeline.matcher import Decision, changed_summary, decide
+from app.pipeline.quiet import is_quiet, seconds_until_end
 from app.telegram.keyboards import open_issue_keyboard
-from app.telegram.renderers import comment_card, created_card, deleted_card, update_card
-from app.telegram.sender import SendStatus, TelegramSender
+from app.telegram.renderers import (
+    batched_card,
+    comment_card,
+    created_card,
+    deleted_card,
+    update_card,
+)
+from app.telegram.sender import SendResult, SendStatus, TelegramSender
 
 log = get_logger(__name__)
 
 JQL_CACHE_TTL_SEC = 60
 _JQL_CACHE_PREFIX = "jqlmatch:"
+
+JOB_DELIVER_LATER = "deliver_later"
+JOB_FLUSH_BATCH = "flush_batch"
+
+
+class JobQueue(Protocol):
+    """The slice of arq's Redis we need for deferred work."""
+
+    async def enqueue_job(self, function: str, *args: Any, **kwargs: Any) -> Any: ...
 
 
 @dataclass(slots=True)
@@ -50,7 +71,37 @@ class ProcessResult:
     sent: int = 0
     skipped: int = 0
     failed: int = 0
+    deferred: int = 0
+    batched: int = 0
     status: str = "done"
+
+
+@dataclass(slots=True)
+class _Target:
+    """Everything about a subscriber, detached from the DB session."""
+
+    subscription_id: int
+    chat_db_id: int
+    telegram_chat_id: int
+    account_id: int | None
+    atlassian_account_id: str | None
+    subscription: Subscription
+    quiet_start: int | None
+    quiet_end: int | None
+    timezone: str
+
+
+@dataclass(slots=True)
+class _Context:
+    settings: Settings
+    session_factory: async_sessionmaker[AsyncSession]
+    http: httpx.AsyncClient
+    redis: Redis
+    sender: TelegramSender
+    queue: JobQueue | None = None
+
+
+# --- entry points ----------------------------------------------------
 
 
 async def process_event(
@@ -61,8 +112,10 @@ async def process_event(
     http: httpx.AsyncClient,
     redis: Redis,
     sender: TelegramSender,
+    queue: JobQueue | None = None,
 ) -> ProcessResult:
     """Match one stored event against subscriptions and deliver it."""
+    context = _Context(settings, session_factory, http, redis, sender, queue)
     result = ProcessResult(event_id=event_id)
 
     async with session_scope(session_factory) as session:
@@ -84,47 +137,13 @@ async def process_event(
         candidates = await subs_repo.candidates_for_event(
             session, project_key=parsed.project_key, issue_key=parsed.issue_key
         )
-        # Detach-safe copies: the session closes before any network call.
-        targets = [
-            _Target(
-                subscription_id=subscription.id,
-                chat_db_id=subscription.chat.id,
-                telegram_chat_id=subscription.chat.telegram_chat_id,
-                account_id=subscription.chat.jira_account_id,
-                atlassian_account_id=(
-                    subscription.chat.jira_account.atlassian_account_id
-                    if subscription.chat.jira_account
-                    else None
-                ),
-                subscription=subscription,
-                chat=subscription.chat,
-            )
-            for subscription in candidates
-        ]
+        targets = [_make_target(subscription) for subscription in candidates]
 
     for target in targets:
         outcome = await _handle_target(
-            target,
-            parsed=parsed,
-            event_id=event_id,
-            actor_name=actor_name,
-            settings=settings,
-            session_factory=session_factory,
-            http=http,
-            redis=redis,
-            sender=sender,
+            target, parsed=parsed, event_id=event_id, actor_name=actor_name, context=context
         )
-        if outcome == "sent":
-            result.matched += 1
-            result.sent += 1
-        elif outcome == "failed":
-            result.matched += 1
-            result.failed += 1
-        elif outcome == "claimed_skip":
-            result.matched += 1
-            result.skipped += 1
-        else:
-            result.skipped += 1
+        _tally(result, outcome)
 
     async with session_scope(session_factory) as session:
         event = await get_event(session, event_id)
@@ -138,20 +157,141 @@ async def process_event(
         issue_key=parsed.issue_key,
         sent=result.sent,
         skipped=result.skipped,
+        deferred=result.deferred,
+        batched=result.batched,
         failed=result.failed,
     )
     return result
 
 
-@dataclass(slots=True)
-class _Target:
-    subscription_id: int
-    chat_db_id: int
-    telegram_chat_id: int
-    account_id: int | None
-    atlassian_account_id: str | None
-    subscription: Subscription
-    chat: Chat
+async def deliver_later(
+    event_id: int,
+    subscription_id: int,
+    delivery_id: int,
+    *,
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    http: httpx.AsyncClient,
+    redis: Redis,
+    sender: TelegramSender,
+    queue: JobQueue | None = None,
+) -> str:
+    """Resume a delivery that was postponed by quiet hours.
+
+    The claim was already made, so this path never re-claims — it only sends.
+    """
+    context = _Context(settings, session_factory, http, redis, sender, queue)
+    loaded = await _load_deferred(event_id, subscription_id, session_factory)
+    if loaded is None:
+        return "missing"
+    target, parsed, actor_name = loaded
+    return await _execute(
+        target,
+        parsed=parsed,
+        delivery_id=delivery_id,
+        actor_name=actor_name,
+        context=context,
+        respect_quiet=False,
+        allow_batching=target.subscription.batch_window_sec > 0,
+    )
+
+
+async def flush_batch(
+    chat_db_id: int,
+    subscription_id: int,
+    issue_key: str,
+    *,
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    http: httpx.AsyncClient,
+    redis: Redis,
+    sender: TelegramSender,
+    queue: JobQueue | None = None,
+) -> str:
+    """Send one merged card for everything buffered in a batching window."""
+    context = _Context(settings, session_factory, http, redis, sender, queue)
+    key = batcher.buffer_key(chat_db_id, subscription_id, issue_key)
+    items = await batcher.drain(redis, key)
+    if not items:
+        return "empty"
+
+    async with session_scope(session_factory) as session:
+        subscription = await subs_repo.get(session, subscription_id)
+        if subscription is None:
+            return "missing"
+        target = _make_target(subscription)
+        events: list[ParsedEvent] = []
+        actor_names: list[str] = []
+        for item in items:
+            event = await get_event(session, item.event_id)
+            if event is None:
+                continue
+            payload = dict(event.payload)
+            events.append(parse_event(payload))
+            name = _actor_name(payload)
+            if name and name not in actor_names:
+                actor_names.append(name)
+
+    if not events:
+        return "empty"
+
+    if target.account_id is None:
+        return "skipped"
+
+    client = _client_for(target, context)
+    try:
+        raw_issue = await client.get_issue(
+            issue_key, fields=",".join(ISSUE_FIELDS_WITH_DESCRIPTION)
+        )
+    except JiraPermissionError:
+        for item in items:
+            await _finish(
+                context.session_factory,
+                item.delivery_id,
+                status=deliveries_repo.STATUS_SKIPPED_PERMISSION,
+            )
+        return "skipped_permission"
+    except (JiraError, AccountRevokedError) as exc:
+        for item in items:
+            await _finish(
+                context.session_factory,
+                item.delivery_id,
+                status=deliveries_repo.STATUS_FAILED,
+                error=str(exc),
+            )
+        return "failed"
+
+    issue = Issue.model_validate(raw_issue)
+    merged = batcher.merge_changes(events)
+    updates, comments, _actors = batcher.summarize(events)
+    card = batched_card(
+        issue,
+        merged,
+        update_count=updates,
+        comment_count=comments,
+        actor_names=actor_names,
+    )
+
+    send_result = await _send(target, card, issue_key, context)
+    status = deliveries_repo.STATUS_SENT if send_result.ok else deliveries_repo.STATUS_FAILED
+    for item in items:
+        await _finish(
+            context.session_factory,
+            item.delivery_id,
+            status=status,
+            telegram_message_id=send_result.message_id,
+            error=None if send_result.ok else send_result.error,
+        )
+    log.info(
+        "batch_flushed",
+        subscription_id=subscription_id,
+        issue_key=issue_key,
+        events=len(events),
+    )
+    return "sent" if send_result.ok else "failed"
+
+
+# --- per-subscription handling ---------------------------------------
 
 
 async def _handle_target(
@@ -160,23 +300,17 @@ async def _handle_target(
     parsed: ParsedEvent,
     event_id: int,
     actor_name: str | None,
-    settings: Settings,
-    session_factory: async_sessionmaker[AsyncSession],
-    http: httpx.AsyncClient,
-    redis: Redis,
-    sender: TelegramSender,
+    context: _Context,
 ) -> str:
     if target.account_id is None:
         return "skipped"
 
-    client = JiraClient(
-        http, settings, DbTokenProvider(target.account_id, session_factory, http, settings)
-    )
+    client = _client_for(target, context)
 
     jql_match: bool | None = None
     if target.subscription.target_type == "jql":
         jql_match = await _matches_jql(
-            client, redis, target.subscription.target_value, parsed.issue_key
+            client, context.redis, target.subscription.target_value, parsed.issue_key
         )
 
     decision: Decision = decide(
@@ -194,7 +328,7 @@ async def _handle_target(
         )
         return "skipped"
 
-    async with session_scope(session_factory) as session:
+    async with session_scope(context.session_factory) as session:
         delivery_id = await deliveries_repo.claim(
             session,
             event_id=event_id,
@@ -206,6 +340,76 @@ async def _handle_target(
         log.info("delivery_already_done", subscription_id=target.subscription_id)
         return "duplicate"
 
+    return await _execute(
+        target,
+        parsed=parsed,
+        delivery_id=delivery_id,
+        actor_name=actor_name,
+        context=context,
+        event_id=event_id,
+    )
+
+
+async def _execute(
+    target: _Target,
+    *,
+    parsed: ParsedEvent,
+    delivery_id: int,
+    actor_name: str | None,
+    context: _Context,
+    event_id: int | None = None,
+    respect_quiet: bool = True,
+    allow_batching: bool = True,
+) -> str:
+    """Send, postpone or buffer a claimed delivery."""
+    if respect_quiet and _postponable(context) and event_id is not None:
+        delay = seconds_until_end(target.quiet_start, target.quiet_end, target.timezone)
+        if delay > 0:
+            assert context.queue is not None
+            await context.queue.enqueue_job(
+                JOB_DELIVER_LATER,
+                event_id,
+                target.subscription_id,
+                delivery_id,
+                _defer_by=delay,
+                _job_id=f"later:{delivery_id}",
+            )
+            log.info(
+                "delivery_postponed",
+                subscription_id=target.subscription_id,
+                delay_sec=delay,
+            )
+            return "deferred"
+
+    window = target.subscription.batch_window_sec
+    if allow_batching and window > 0 and parsed.issue_key and _postponable(context):
+        assert context.queue is not None
+        key = batcher.buffer_key(target.chat_db_id, target.subscription_id, parsed.issue_key)
+        length = await batcher.add(
+            context.redis,
+            key,
+            batcher.BufferedItem(event_id=event_id or 0, delivery_id=delivery_id),
+            window_sec=window,
+        )
+        if length == 1:
+            # First event in this window schedules the single flush.
+            await context.queue.enqueue_job(
+                JOB_FLUSH_BATCH,
+                target.chat_db_id,
+                target.subscription_id,
+                parsed.issue_key,
+                _defer_by=window,
+                _job_id=f"flush:{key}",
+            )
+        log.info(
+            "delivery_batched",
+            subscription_id=target.subscription_id,
+            issue_key=parsed.issue_key,
+            buffered=length,
+        )
+        return "batched"
+
+    client = _client_for(target, context)
     try:
         card = await _build_card(client, parsed, actor_name=actor_name)
     except JiraPermissionError:
@@ -215,42 +419,46 @@ async def _handle_target(
             issue_key=parsed.issue_key,
         )
         await _finish(
-            session_factory, delivery_id, status=deliveries_repo.STATUS_SKIPPED_PERMISSION
+            context.session_factory,
+            delivery_id,
+            status=deliveries_repo.STATUS_SKIPPED_PERMISSION,
         )
         return "claimed_skip"
     except AccountRevokedError:
         await _finish(
-            session_factory,
+            context.session_factory,
             delivery_id,
             status=deliveries_repo.STATUS_FAILED,
             error="account_revoked",
         )
-        await sender.send_message(target.telegram_chat_id, t("account_revoked"))
+        await context.sender.send_message(target.telegram_chat_id, t("account_revoked"))
         return "failed"
     except JiraError as exc:
         log.warning("card_build_failed", issue_key=parsed.issue_key, error=str(exc))
         await _finish(
-            session_factory, delivery_id, status=deliveries_repo.STATUS_FAILED, error=str(exc)
+            context.session_factory,
+            delivery_id,
+            status=deliveries_repo.STATUS_FAILED,
+            error=str(exc),
         )
         return "failed"
 
     if card is None:
-        await _finish(session_factory, delivery_id, status=deliveries_repo.STATUS_SKIPPED_FILTERED)
+        await _finish(
+            context.session_factory,
+            delivery_id,
+            status=deliveries_repo.STATUS_SKIPPED_FILTERED,
+        )
         return "claimed_skip"
 
-    markup = (
-        open_issue_keyboard(f"{settings.jira_site_url}/browse/{parsed.issue_key}")
-        if parsed.issue_key
-        else None
-    )
-    send_result = await sender.send_message(target.telegram_chat_id, card, reply_markup=markup)
+    send_result = await _send(target, card, parsed.issue_key, context)
 
     if send_result.status is SendStatus.BLOCKED:
-        async with session_scope(session_factory) as session:
+        async with session_scope(context.session_factory) as session:
             await chats_repo.mark_blocked(session, target.telegram_chat_id)
             await subs_repo.disable_all_for_chat(session, target.chat_db_id)
         await _finish(
-            session_factory,
+            context.session_factory,
             delivery_id,
             status=deliveries_repo.STATUS_FAILED,
             error="chat_blocked",
@@ -260,7 +468,7 @@ async def _handle_target(
 
     if not send_result.ok:
         await _finish(
-            session_factory,
+            context.session_factory,
             delivery_id,
             status=deliveries_repo.STATUS_FAILED,
             error=send_result.error,
@@ -268,12 +476,68 @@ async def _handle_target(
         return "failed"
 
     await _finish(
-        session_factory,
+        context.session_factory,
         delivery_id,
         status=deliveries_repo.STATUS_SENT,
         telegram_message_id=send_result.message_id,
     )
     return "sent"
+
+
+# --- helpers ---------------------------------------------------------
+
+
+def _make_target(subscription: Subscription) -> _Target:
+    chat = subscription.chat
+    return _Target(
+        subscription_id=subscription.id,
+        chat_db_id=chat.id,
+        telegram_chat_id=chat.telegram_chat_id,
+        account_id=chat.jira_account_id,
+        atlassian_account_id=(
+            chat.jira_account.atlassian_account_id if chat.jira_account else None
+        ),
+        subscription=subscription,
+        quiet_start=chat.quiet_hours_start,
+        quiet_end=chat.quiet_hours_end,
+        timezone=chat.timezone,
+    )
+
+
+def _client_for(target: _Target, context: _Context) -> JiraClient:
+    assert target.account_id is not None
+    provider = DbTokenProvider(
+        target.account_id, context.session_factory, context.http, context.settings
+    )
+    return JiraClient(context.http, context.settings, provider)
+
+
+def _postponable(context: _Context) -> bool:
+    """Deferring needs a queue; without one we simply send straight away."""
+    return context.queue is not None
+
+
+async def _send(target: _Target, card: str, issue_key: str | None, context: _Context) -> SendResult:
+    markup = (
+        open_issue_keyboard(f"{context.settings.jira_site_url}/browse/{issue_key}")
+        if issue_key
+        else None
+    )
+    return await context.sender.send_message(target.telegram_chat_id, card, reply_markup=markup)
+
+
+async def _load_deferred(
+    event_id: int,
+    subscription_id: int,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> tuple[_Target, ParsedEvent, str | None] | None:
+    async with session_scope(session_factory) as session:
+        event = await get_event(session, event_id)
+        subscription = await subs_repo.get(session, subscription_id)
+        if event is None or subscription is None:
+            return None
+        payload = dict(event.payload)
+        return _make_target(subscription), parse_event(payload), _actor_name(payload)
 
 
 async def _finish(
@@ -339,8 +603,7 @@ async def _build_card(
             happened_at=happened_at,
         )
 
-    changes = parsed.changes
-    return update_card(issue, changes, actor_name=actor_name, happened_at=happened_at)
+    return update_card(issue, parsed.changes, actor_name=actor_name, happened_at=happened_at)
 
 
 async def _matches_jql(
@@ -394,4 +657,33 @@ def _actor_name(payload: dict[str, object]) -> str | None:
     return None
 
 
-__all__ = ["ProcessResult", "changed_summary", "process_event"]
+def _tally(result: ProcessResult, outcome: str) -> None:
+    if outcome == "sent":
+        result.matched += 1
+        result.sent += 1
+    elif outcome == "failed":
+        result.matched += 1
+        result.failed += 1
+    elif outcome == "claimed_skip":
+        result.matched += 1
+        result.skipped += 1
+    elif outcome == "deferred":
+        result.matched += 1
+        result.deferred += 1
+    elif outcome == "batched":
+        result.matched += 1
+        result.batched += 1
+    else:
+        result.skipped += 1
+
+
+__all__ = [
+    "JOB_DELIVER_LATER",
+    "JOB_FLUSH_BATCH",
+    "ProcessResult",
+    "changed_summary",
+    "deliver_later",
+    "flush_batch",
+    "is_quiet",
+    "process_event",
+]

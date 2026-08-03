@@ -175,3 +175,62 @@ def unwatch_keyboard(options: list[tuple[int, str]]) -> InlineKeyboardMarkup:
         builder.button(text=text, callback_data=UnwatchCallback(subscription_id=subscription_id))
     builder.adjust(1)
     return builder.as_markup()
+
+
+class SettingsCallback(CallbackData, prefix="set"):
+    action: str  # preview | quiet | timezone | subs | back
+
+
+class SubscriptionSettingsCallback(CallbackData, prefix="subset"):
+    subscription_id: int
+    action: str  # open | self | batch | fields | custom | toggle
+
+
+def settings_keyboard(*, preview_enabled: bool) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text=t("btn_preview_off") if preview_enabled else t("btn_preview_on"),
+        callback_data=SettingsCallback(action="preview"),
+    )
+    builder.button(text=t("btn_quiet_hours"), callback_data=SettingsCallback(action="quiet"))
+    builder.button(text=t("btn_timezone"), callback_data=SettingsCallback(action="timezone"))
+    builder.button(text=t("btn_subscriptions"), callback_data=SettingsCallback(action="subs"))
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def subscription_list_keyboard(options: list[tuple[int, str]]) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for subscription_id, label in options:
+        text = label if len(label) <= 40 else label[:39] + "…"
+        builder.button(
+            text=text,
+            callback_data=SubscriptionSettingsCallback(
+                subscription_id=subscription_id, action="open"
+            ),
+        )
+    builder.button(text=t("btn_back"), callback_data=SettingsCallback(action="back"))
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def subscription_settings_keyboard(
+    subscription_id: int, *, exclude_self: bool, enabled: bool
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for action, label in (
+        ("self", t("btn_show_own") if exclude_self else t("btn_hide_own")),
+        ("batch", t("btn_batching")),
+        ("fields", t("btn_fields_preset")),
+        ("custom", t("btn_fields_custom")),
+        ("toggle", t("btn_pause") if enabled else t("btn_resume")),
+    ):
+        builder.button(
+            text=label,
+            callback_data=SubscriptionSettingsCallback(
+                subscription_id=subscription_id, action=action
+            ),
+        )
+    builder.button(text=t("btn_back"), callback_data=SettingsCallback(action="subs"))
+    builder.adjust(1)
+    return builder.as_markup()

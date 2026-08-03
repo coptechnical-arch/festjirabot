@@ -142,3 +142,32 @@ async def distinct_projects(session: AsyncSession) -> list[str]:
         .distinct()
     )
     return sorted({value.upper() for value in result.scalars().all()})
+
+
+async def update_settings(
+    session: AsyncSession,
+    subscription: Subscription,
+    *,
+    exclude_self: bool | None = None,
+    batch_window_sec: int | None = None,
+    field_allowlist: list[str] | None = None,
+    clear_field_allowlist: bool = False,
+    enabled: bool | None = None,
+) -> Subscription:
+    """Patch the noise controls of one subscription.
+
+    `field_allowlist=None` means "leave as is"; pass `clear_field_allowlist`
+    to switch the subscription back to reporting every field.
+    """
+    if exclude_self is not None:
+        subscription.exclude_self = exclude_self
+    if batch_window_sec is not None:
+        subscription.batch_window_sec = batch_window_sec
+    if clear_field_allowlist:
+        subscription.field_allowlist = None
+    elif field_allowlist is not None:
+        subscription.field_allowlist = field_allowlist
+    if enabled is not None:
+        subscription.enabled = enabled
+    await session.flush()
+    return subscription

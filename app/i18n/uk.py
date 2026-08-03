@@ -45,6 +45,7 @@ MESSAGES: Final[dict[str, str]] = {
         "/watch — підписати чат на проєкт, задачу або JQL\n"
         "/unwatch — прибрати підписку\n"
         "/watchlist — список підписок\n"
+        "/settings — прев’ю, тихі години, таймзона, налаштування підписок\n"
         "/issues — разовий запит: <code>/issues JQL</code> або пресети\n"
         "/filters — збережені фільтри Jira\n"
         "/help — ця довідка\n\n"
@@ -151,6 +152,49 @@ MESSAGES: Final[dict[str, str]] = {
     "unwatch_pick": "Яку підписку прибрати?",
     "unwatch_done": "Підписку видалено.",
     "unwatch_missing": "Такої підписки вже немає.",
+    # --- /settings ---
+    "btn_preview_on": "Увімкнути прев'ю задач",
+    "btn_preview_off": "Вимкнути прев'ю задач",
+    "btn_quiet_hours": "Тихі години",
+    "btn_timezone": "Таймзона",
+    "btn_subscriptions": "Налаштування підписок",
+    "btn_back": "‹ Назад",
+    "btn_hide_own": "Не показувати мої зміни",
+    "btn_show_own": "Показувати мої зміни",
+    "btn_batching": "Групування повідомлень →",
+    "btn_fields_preset": "Поля: важливі / усі",
+    "btn_fields_custom": "Свій список полів",
+    "btn_pause": "Призупинити",
+    "btn_resume": "Відновити",
+    "settings_chat": (
+        "<b>Налаштування чату</b>\n\n"
+        "Прев'ю задач: {preview}\n"
+        "Тихі години: {quiet}\n"
+        "Таймзона: {timezone}"
+    ),
+    "settings_quiet_prompt": (
+        "Надішли діапазон годин, наприклад <code>22-8</code>.\n"
+        "У цей час сповіщення накопичуються і приходять після його завершення.\n"
+        "Щоб вимкнути — надішли <code>off</code>."
+    ),
+    "settings_quiet_invalid": "Не зрозумів. Приклад: <code>22-8</code> або <code>off</code>.",
+    "settings_timezone_prompt": (
+        "Надішли таймзону у форматі IANA, наприклад <code>Europe/Kyiv</code>."
+    ),
+    "settings_timezone_invalid": "Такої таймзони немає. Приклад: <code>Europe/Kyiv</code>.",
+    "settings_pick_subscription": "Яку підписку налаштувати?",
+    "settings_subscription": (
+        "<b>Підписка:</b> <code>{target}</code>\n\n"
+        "Події: {events}\n"
+        "Поля: {fields}\n"
+        "Свої зміни: {exclude_self}\n"
+        "Групування: {batch}\n"
+        "Стан: {enabled}"
+    ),
+    "settings_fields_prompt": (
+        "Надішли поля через кому, наприклад:\n<code>status, assignee, priority, Sprint</code>"
+    ),
+    "settings_fields_invalid": "Порожній список. Приклад: <code>status, assignee</code>.",
     # --- OAuth callback page ---
     "callback_page_title": "Підключення Jira",
     "callback_ok_heading": "Готово",

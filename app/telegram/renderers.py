@@ -282,3 +282,33 @@ def _footer(actor_name: str | None, happened_at: datetime | None, *, verb: str) 
     if happened_at is not None:
         parts.append(happened_at.strftime("%d.%m %H:%M"))
     return f"<i>{' · '.join(parts)}</i>" if parts else ""
+
+
+def batched_card(
+    issue: Issue,
+    changes: Sequence[FieldChange],
+    *,
+    update_count: int,
+    comment_count: int,
+    actor_names: Sequence[str],
+) -> str:
+    """One card for a batching window: merged changes plus a short tally."""
+    lines = [f"{issue_emoji(issue)} <b>{esc(issue.key)}</b> · {esc(issue.summary)}", ""]
+    if changes:
+        lines.extend(change_line(change) for change in changes)
+    if comment_count:
+        lines.append(f"💬 нових коментарів: {comment_count}")
+    if not changes and not comment_count:
+        lines.append(
+            f"Статус: {STATUS_EMOJI.get(issue.status_category, '⚪')} {esc(issue.status_name)}"
+        )
+
+    tail: list[str] = []
+    total = update_count + comment_count
+    if total > 1:
+        tail.append(f"змін: {total}")
+    if actor_names:
+        tail.append(", ".join(esc(name) for name in actor_names[:3]))
+    if tail:
+        lines.extend(["", f"<i>{' · '.join(tail)}</i>"])
+    return "\n".join(lines)
