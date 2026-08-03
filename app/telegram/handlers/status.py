@@ -132,6 +132,9 @@ def _webhook_state(registrations: Sequence[WebhookRegistration], last_reason: st
 _REASONS = {
     "no_projects": "причина: у жодному чаті ще немає підписок",
     "no_account": "причина: жоден акаунт Jira ще не підключений",
+    "scope_missing": (
+        "причина: токен видано без дозволу на вебхуки. Виконай /disconnect і /connect заново"
+    ),
 }
 
 

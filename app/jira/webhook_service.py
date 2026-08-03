@@ -57,6 +57,26 @@ async def last_state(redis: Redis | None) -> str:
     return raw.decode() if isinstance(raw, bytes) else str(raw)
 
 
+async def registrar_lacks_webhook_scope(
+    settings: Settings, session_factory: async_sessionmaker[AsyncSession]
+) -> bool:
+    """Was the registrar's token issued before we asked for webhook access?
+
+    Scopes are baked into a token: adding `manage:jira-webhook` to the app
+    later does nothing until the user reconnects, and Jira just answers 401.
+    """
+    async with session_scope(session_factory) as session:
+        account = None
+        if settings.jira_webhook_owner_account_id:
+            account = await accounts_repo.get_by_atlassian_id(
+                session, settings.jira_webhook_owner_account_id
+            )
+        account = account or await accounts_repo.first_active(session)
+        if account is None:
+            return False
+        return WEBHOOK_SCOPE not in set(account.scopes)
+
+
 async def _registrar_client(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
@@ -90,6 +110,8 @@ async def _registrar_client(
 # Registering for every visible project is the last resort; Jira sites can
 # have hundreds and the jqlFilter has to stay sane.
 MAX_FALLBACK_PROJECTS = 50
+
+WEBHOOK_SCOPE = "manage:jira-webhook"
 
 
 async def watched_projects(
@@ -180,7 +202,11 @@ async def ensure_registered(
             )
     except (JiraError, AccountRevokedError) as exc:
         log.error("webhook_registration_error", error=str(exc))
-        state = WebhookState(0, False, reason=f"error: {exc}"[:200])
+        reason = f"error: {exc}"[:200]
+        if await registrar_lacks_webhook_scope(settings, session_factory):
+            # Far more likely than anything else, and actionable.
+            reason = "scope_missing"
+        state = WebhookState(0, False, reason=reason)
         await remember_state(redis, state)
         return state
 

@@ -27,7 +27,13 @@ async def test_authorize_url_carries_required_params(settings: Settings) -> None
     assert query["prompt"] == "consent"
     assert query["state"] == "state-123"
     assert query["redirect_uri"] == "https://bot.example.test/oauth/callback"
-    assert query["scope"].split() == ["read:jira-work", "read:jira-user", "offline_access"]
+    assert query["scope"].split() == [
+        "read:jira-work",
+        "read:jira-user",
+        # Dynamic webhook registration returns 401 without this one.
+        "manage:jira-webhook",
+        "offline_access",
+    ]
     # v1 performs no writes; asking for write scope would be over-reach.
     assert "write:jira-work" not in query["scope"]
 

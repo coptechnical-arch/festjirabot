@@ -40,7 +40,14 @@ ACCESSIBLE_RESOURCES_URL = "https://api.atlassian.com/oauth/token/accessible-res
 MANAGE_APPS_URL = "https://id.atlassian.com/manage-profile/apps"
 
 # write:jira-work is deliberately absent: v1 performs no actions on issues.
-SCOPES = ("read:jira-work", "read:jira-user", "offline_access")
+# manage:jira-webhook is what the dynamic webhook endpoints require — without
+# it POST /rest/api/3/webhook answers 401 even though the rest of the API works.
+SCOPES = (
+    "read:jira-work",
+    "read:jira-user",
+    "manage:jira-webhook",
+    "offline_access",
+)
 
 # Refresh this long before the access token actually expires.
 REFRESH_MARGIN = timedelta(minutes=5)

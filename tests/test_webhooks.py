@@ -443,3 +443,81 @@ async def test_disabled_subscriptions_do_not_widen_the_filter(
         await ensure_registered(settings, session_factory, http)
 
     assert "GONE" not in json.loads(route.calls[0].request.content)["webhooks"][0]["jqlFilter"]
+
+
+@respx.mock
+async def test_a_token_without_the_webhook_scope_is_named_as_the_cause(
+    session_factory: Any, settings: Settings
+) -> None:
+    """Adding the scope in the console does nothing until the user reconnects."""
+    await _connect_owner(session_factory)  # scopes: read:jira-work only
+    async with session_scope(session_factory) as session:
+        chat = await chats_repo.upsert(
+            session, telegram_chat_id=61, chat_type="private", title=None
+        )
+        await subs_repo.upsert(
+            session,
+            chat_id=chat.id,
+            target_type="project",
+            target_value="FEST",
+            events=["issue_updated"],
+        )
+
+    respx.post(f"{settings.jira_api_base}/rest/api/3/webhook").mock(
+        return_value=httpx.Response(401)
+    )
+    # A 401 makes the client refresh once before giving up.
+    respx.post("https://auth.atlassian.com/oauth/token").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "access_token": "at-new",
+                "refresh_token": "rt-new",
+                "expires_in": 3600,
+                "scope": "read:jira-work",
+            },
+        )
+    )
+
+    async with httpx.AsyncClient() as http:
+        state = await ensure_registered(settings, session_factory, http)
+
+    assert state.reason == "scope_missing"
+
+
+@respx.mock
+async def test_other_registration_errors_keep_jiras_own_message(
+    session_factory: Any, settings: Settings
+) -> None:
+    async with session_scope(session_factory) as session:
+        await accounts_repo.upsert(
+            session,
+            profile=AtlassianProfile("acc-owner", "Власник", None, None),
+            tokens=TokenSet(
+                access_token="at",
+                refresh_token="rt",
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+                # This one *does* have the scope, so 500 is not about scopes.
+                scopes=("read:jira-work", "manage:jira-webhook"),
+            ),
+            cloud_id="cloud-id-123",
+        )
+        chat = await chats_repo.upsert(
+            session, telegram_chat_id=62, chat_type="private", title=None
+        )
+        await subs_repo.upsert(
+            session,
+            chat_id=chat.id,
+            target_type="project",
+            target_value="FEST",
+            events=["issue_updated"],
+        )
+
+    respx.post(f"{settings.jira_api_base}/rest/api/3/webhook").mock(
+        return_value=httpx.Response(500)
+    )
+
+    async with httpx.AsyncClient() as http:
+        state = await ensure_registered(settings, session_factory, http)
+
+    assert state.reason.startswith("error:")

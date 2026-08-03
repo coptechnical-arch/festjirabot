@@ -92,9 +92,15 @@
 1. [developer.atlassian.com/console/myapps](https://developer.atlassian.com/console/myapps)
    → **Create** → **OAuth 2.0 integration**.
 2. **Permissions** → Jira API → **Configure** → вкладка **Classic scopes** →
-   увімкнути `read:jira-work` (View Jira issue data) і `read:jira-user`
-   (View user profiles). Без цього Atlassian відповість «app has requested Jira
-   API scopes that have not been added».
+   увімкнути:
+   - `read:jira-work` (View Jira issue data)
+   - `read:jira-user` (View user profiles)
+   - `manage:jira-webhook` (Manage webhooks) — **обов'язково**, інакше
+     реєстрація динамічних вебхуків повертає `401`, хоча решта API працює.
+
+   Без перших двох Atlassian відповість «app has requested Jira API scopes that
+   have not been added». Якщо скоуп додано вже після підключення — треба
+   виконати `/disconnect` і `/connect` заново: старий токен видано без нього.
 3. **Authorization** → OAuth 2.0 (3LO) → Callback URL:
    `https://<домен>/oauth/callback` (точно, без слеша в кінці).
 4. **Settings** → скопіювати Client ID і Secret.
