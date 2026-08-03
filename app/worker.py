@@ -24,7 +24,7 @@ from app.pipeline.delivery import process_event as run_event
 from app.queue import enqueue_report
 from app.reports.runner import due_report_ids as due_reports
 from app.reports.runner import run_report as execute_report
-from app.telegram.bot import create_bot, create_dispatcher, feed_update
+from app.telegram.bot import create_bot, create_dispatcher, feed_update, publish_commands
 from app.telegram.sender import TelegramSender
 
 log = get_logger(__name__)
@@ -159,6 +159,7 @@ async def startup(ctx: dict[str, Any]) -> None:
     state = await ensure_registered(settings, session_factory, http)
     log.info("webhook_state", reason=state.reason, registered=state.registered)
 
+    await publish_commands(bot)
     await bot.set_webhook(
         settings.telegram_webhook_url,
         secret_token=settings.telegram_webhook_secret.get_secret_value(),

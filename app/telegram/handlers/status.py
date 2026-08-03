@@ -1,8 +1,15 @@
-"""/status — connection state, verified against Jira with a live call."""
+"""/status — is this chat wired up, and is anything actually flowing?
+
+Answers the four questions worth asking in production: whose account is
+connected, does its token still work, what is this chat subscribed to, and are
+the instance webhooks still alive (they expire after 30 days).
+"""
 
 from __future__ import annotations
 
 import html
+from collections.abc import Sequence
+from datetime import UTC, datetime
 
 import httpx
 from aiogram import Router
@@ -12,11 +19,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.db.base import session_scope
+from app.db.models import WebhookRegistration
 from app.db.repositories import chats as chats_repo
+from app.db.repositories import deliveries as deliveries_repo
+from app.db.repositories import reports as reports_repo
+from app.db.repositories import subscriptions as subs_repo
 from app.i18n import t
+from app.jira import webhooks
 from app.jira.client import JiraClient, JiraError
 from app.jira.tokens import AccountRevokedError, DbTokenProvider
 from app.logging_setup import get_logger
+from app.pipeline.quiet import resolve_zone
 from app.telegram.handlers.deps import account_label, chat_payload
 
 log = get_logger(__name__)
@@ -38,10 +51,18 @@ def build() -> Router:
             if account is None or not account.is_active:
                 await message.answer(t("status_not_connected"))
                 return
+
             account_id = account.id
             label = account_label(chat)
             expires_at = account.access_expires_at
-            connected_by = chat.connected_by_tg_user_id
+            timezone = chat.timezone
+
+            subscriptions = await subs_repo.list_for_chat(session, chat.id)
+            enabled_subs = sum(1 for item in subscriptions if item.enabled)
+            reports = await reports_repo.list_for_chat(session, chat.id)
+            enabled_reports = sum(1 for item in reports if item.enabled)
+            last_delivery = await deliveries_repo.last_sent_for_chat(session, chat.id)
+            registrations = await webhooks.list_registrations(session)
 
         tokens = DbTokenProvider(account_id, session_factory, http, settings)
         client = JiraClient(http, settings, tokens)
@@ -60,10 +81,43 @@ def build() -> Router:
                 "status_connected",
                 display_name=html.escape(label),
                 site_url=settings.jira_site_url,
-                connected_by=f"<code>{connected_by}</code>" if connected_by else "—",
-                token_state=t("status_token_ok", expires_at=expires_at.strftime("%d.%m %H:%M")),
+                token_state=t("status_token_ok", expires_at=_local(expires_at, timezone)),
                 probe=probe,
+                subscriptions=_counter(len(subscriptions), enabled_subs),
+                reports=_counter(len(reports), enabled_reports),
+                last_delivery=(
+                    _local(last_delivery.created_at, timezone) if last_delivery else "—"
+                ),
+                webhooks=_webhook_state(registrations),
             )
         )
 
     return router
+
+
+def _counter(total: int, enabled: int) -> str:
+    if total == 0:
+        return "0"
+    if enabled == total:
+        return str(total)
+    return f"{total} (активних: {enabled})"
+
+
+def _webhook_state(registrations: Sequence[WebhookRegistration]) -> str:
+    """Dynamic webhooks expire after 30 days; surface how much is left."""
+    if not registrations:
+        return t("status_webhooks_missing")
+
+    soonest = min(item.expires_at for item in registrations)
+    if soonest.tzinfo is None:
+        soonest = soonest.replace(tzinfo=UTC)
+    days_left = (soonest - datetime.now(UTC)).days
+    if days_left < 0:
+        return t("status_webhooks_expired")
+    return t("status_webhooks_ok", count=len(registrations), days=days_left)
+
+
+def _local(moment: datetime, timezone: str) -> str:
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(resolve_zone(timezone)).strftime("%d.%m %H:%M")

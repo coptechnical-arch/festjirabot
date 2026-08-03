@@ -101,11 +101,17 @@ MESSAGES: Final[dict[str, str]] = {
         "<b>Стан підключення</b>\n\n"
         "Акаунт: <b>{display_name}</b>\n"
         'Сайт: <a href="{site_url}">{site_url}</a>\n'
-        "Підключив: {connected_by}\n"
         "Токен: {token_state}\n"
-        "Перевірка доступу до Jira: {probe}"
+        "Доступ до Jira: {probe}\n\n"
+        "Підписки: {subscriptions}\n"
+        "Звіти: {reports}\n"
+        "Остання доставка: {last_delivery}\n"
+        "Вебхуки: {webhooks}"
     ),
-    "status_token_ok": "дійсний до {expires_at} UTC",
+    "status_webhooks_ok": "✅ {count} шт., оновити через {days} дн.",
+    "status_webhooks_missing": "⚠️ не зареєстровані (сповіщень не буде)",
+    "status_webhooks_expired": "❌ протермінувалися — перевір логи щоденного джоба",
+    "status_token_ok": "дійсний до {expires_at}",
     "status_token_refreshing": "оновлюється автоматично",
     "status_probe_ok": "✅ працює",
     "status_probe_failed": "❌ не вдалося ({reason})",

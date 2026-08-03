@@ -63,3 +63,32 @@ async def feed_update(dispatcher: Dispatcher, bot: Bot, raw_update: dict[str, An
 
     update = Update.model_validate(raw_update, context={"bot": bot})
     await dispatcher.feed_update(bot, update)
+
+
+# Shown in Telegram's command menu; mirrors /help.
+BOT_COMMANDS: list[tuple[str, str]] = [
+    ("connect", "Підключити акаунт Jira"),
+    ("status", "Стан підключення"),
+    ("watch", "Підписатися на проєкт, задачу або JQL"),
+    ("watchlist", "Список підписок"),
+    ("unwatch", "Прибрати підписку"),
+    ("issues", "Разовий запит або пресети"),
+    ("filters", "Збережені фільтри Jira"),
+    ("schedule", "Створити регулярний звіт"),
+    ("schedules", "Список звітів"),
+    ("settings", "Прев'ю, тихі години, таймзона"),
+    ("disconnect", "Відключити акаунт"),
+    ("help", "Довідка"),
+]
+
+
+async def publish_commands(bot: Bot) -> None:
+    """Register the command menu so Telegram can autocomplete it."""
+    from aiogram.types import BotCommand
+
+    await bot.set_my_commands(
+        [
+            BotCommand(command=command, description=description)
+            for command, description in BOT_COMMANDS
+        ]
+    )

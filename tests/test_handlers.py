@@ -245,6 +245,90 @@ async def test_status_probes_jira_with_the_users_token(
 
 
 @respx.mock
+async def test_status_reports_what_the_chat_has(
+    bot_env: Any, session_factory: Any, settings: Settings
+) -> None:
+    """Subscriptions, reports, last delivery and webhook health."""
+    from datetime import time as time_of_day
+
+    from app.db.models import WebhookRegistration
+    from app.db.repositories import deliveries as deliveries_repo
+    from app.db.repositories import reports as reports_repo
+    from app.db.repositories import subscriptions as subs_repo
+
+    dispatcher, bot, session = bot_env
+    await _connect_account(session_factory, 100)
+    respx.get(f"{settings.jira_api_base}/rest/api/3/myself").mock(
+        return_value=httpx.Response(200, json={"accountId": "acc-1"})
+    )
+
+    async with session_scope(session_factory) as db:
+        chat = await chats_repo.get_by_telegram_id(db, 100)
+        assert chat is not None
+        await subs_repo.upsert(
+            db,
+            chat_id=chat.id,
+            target_type="project",
+            target_value="FEST",
+            events=["issue_updated"],
+        )
+        paused = await subs_repo.upsert(
+            db,
+            chat_id=chat.id,
+            target_type="issue",
+            target_value="FEST-1",
+            events=["issue_updated"],
+        )
+        await subs_repo.update_settings(db, paused, enabled=False)
+        await reports_repo.create(
+            db,
+            chat_id=chat.id,
+            name="Дайджест",
+            source_type="jql",
+            source_value="project = FEST",
+            frequency="daily",
+            at_time=time_of_day(9, 0),
+            timezone="Europe/Kyiv",
+        )
+        delivery_id = await deliveries_repo.claim(
+            db, event_id=None, subscription_id=None, chat_id=chat.id
+        )
+        assert delivery_id is not None
+        await deliveries_repo.finish(db, delivery_id, status=deliveries_repo.STATUS_SENT)
+        db.add(
+            WebhookRegistration(
+                jira_webhook_id=1,
+                jql_filter="project IN (FEST)",
+                events=["jira:issue_updated"],
+                expires_at=datetime.now(UTC) + timedelta(days=25),
+            )
+        )
+
+    await feed_update(dispatcher, bot, message_update("/status").model_dump(mode="json"))
+
+    text = session.texts[0]
+    assert "Підписки: 2 (активних: 1)" in text
+    assert "Звіти: 1" in text
+    assert "Остання доставка: " in text
+    assert "Вебхуки: ✅ 1 шт." in text
+
+
+@respx.mock
+async def test_status_warns_when_webhooks_are_missing(
+    bot_env: Any, session_factory: Any, settings: Settings
+) -> None:
+    dispatcher, bot, session = bot_env
+    await _connect_account(session_factory, 100)
+    respx.get(f"{settings.jira_api_base}/rest/api/3/myself").mock(
+        return_value=httpx.Response(200, json={"accountId": "acc-1"})
+    )
+
+    await feed_update(dispatcher, bot, message_update("/status").model_dump(mode="json"))
+
+    assert "не зареєстровані" in session.texts[0]
+
+
+@respx.mock
 async def test_status_reports_a_dead_grant(
     bot_env: Any, session_factory: Any, settings: Settings
 ) -> None:
