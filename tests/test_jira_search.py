@@ -171,3 +171,39 @@ async def test_unknown_response_fields_are_ignored(settings: Settings) -> None:
     async with httpx.AsyncClient() as http:
         page = await _client(settings, http).search_issues("project = PROJ")
     assert page.issues[0].summary == "ok"
+
+
+@respx.mock
+async def test_project_listing_follows_pagination(settings: Settings) -> None:
+    """Jira caps a page at 50; the webhook fallback needs the whole list."""
+    route = respx.get(f"{settings.jira_api_base}/rest/api/3/project/search").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "values": [{"key": f"P{index:02d}"} for index in range(50)],
+                    "isLast": False,
+                },
+            ),
+            httpx.Response(200, json={"values": [{"key": "TAIL"}], "isLast": True}),
+        ]
+    )
+    async with httpx.AsyncClient() as http:
+        keys = await _client(settings, http).list_project_keys(limit=100)
+
+    assert len(keys) == 51
+    assert keys[-1] == "TAIL"
+    assert route.calls[1].request.url.params["startAt"] == "50"
+
+
+@respx.mock
+async def test_project_listing_stops_at_the_limit(settings: Settings) -> None:
+    respx.get(f"{settings.jira_api_base}/rest/api/3/project/search").mock(
+        return_value=httpx.Response(
+            200,
+            json={"values": [{"key": f"P{index:02d}"} for index in range(50)], "isLast": False},
+        )
+    )
+    async with httpx.AsyncClient() as http:
+        keys = await _client(settings, http).list_project_keys(limit=60)
+    assert len(keys) == 60

@@ -275,19 +275,26 @@ class JiraClient:
         errors = queries[0].get("errors") or []
         return [str(error) for error in errors]
 
-    async def list_project_keys(self, *, max_results: int = 50) -> list[str]:
+    async def list_project_keys(self, *, limit: int = 100) -> list[str]:
         """GET /rest/api/3/project/search — projects this token can browse.
 
-        Used as the fallback when nothing tells us which projects to register
-        webhooks for.
+        Paginated: Jira caps a page at 50, and the fallback needs the whole
+        list, otherwise projects silently fall outside the webhook filters.
         """
-        payload = await self.request(
-            "GET",
-            "/rest/api/3/project/search",
-            params={"maxResults": max_results, "orderBy": "key"},
-        )
-        values = (payload or {}).get("values") or []
-        return [str(item["key"]) for item in values if item.get("key")]
+        keys: list[str] = []
+        start_at = 0
+        while len(keys) < limit:
+            payload = await self.request(
+                "GET",
+                "/rest/api/3/project/search",
+                params={"maxResults": 50, "startAt": start_at, "orderBy": "key"},
+            )
+            values = (payload or {}).get("values") or []
+            keys.extend(str(item["key"]) for item in values if item.get("key"))
+            if (payload or {}).get("isLast", True) or not values:
+                break
+            start_at += len(values)
+        return keys[:limit]
 
     async def search_filters(
         self, *, start_at: int = 0, max_results: int = 50, account_id: str | None = None

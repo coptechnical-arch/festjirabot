@@ -115,9 +115,9 @@ async def _registrar_client(
     return JiraClient(http, settings, provider, cloud_id=cloud_id)
 
 
-# Registering for every visible project is the last resort; Jira sites can
-# have hundreds and the jqlFilter has to stay sane.
-MAX_FALLBACK_PROJECTS = 50
+# Registering for every visible project is the last resort; the ceiling is
+# what the webhook filters can hold (5 webhooks x 25 projects).
+MAX_FALLBACK_PROJECTS = webhooks.MAX_WEBHOOKS_PER_APP * webhooks.MAX_FILTER_PROJECTS
 
 WEBHOOK_SCOPE = "manage:jira-webhook"
 
@@ -167,11 +167,13 @@ async def watched_projects(
 
     if needs_everything and client is not None:
         try:
-            visible = await client.list_project_keys(max_results=MAX_FALLBACK_PROJECTS)
+            visible = await client.list_project_keys(limit=MAX_FALLBACK_PROJECTS)
         except (JiraError, AccountRevokedError) as exc:
             log.warning("project_discovery_failed", error=str(exc))
         else:
             if len(visible) >= MAX_FALLBACK_PROJECTS:
+                # Beyond this the filters cannot hold them all; say so rather
+                # than leave projects quietly uncovered.
                 log.warning("project_discovery_truncated", limit=MAX_FALLBACK_PROJECTS)
             for key in sorted(visible):
                 upper = key.upper()
