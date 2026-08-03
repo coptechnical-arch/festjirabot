@@ -32,7 +32,7 @@ async def _check_redis(request: Request) -> bool:
 async def _safe(name: str, coro: Any) -> tuple[str, str]:
     try:
         await asyncio.wait_for(coro, timeout=_CHECK_TIMEOUT)
-    except Exception as exc:  # noqa: BLE001 - health must never raise
+    except Exception as exc:
         log.warning("health_check_failed", component=name, error=type(exc).__name__)
         return name, "down"
     return name, "ok"

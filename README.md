@@ -1,0 +1,109 @@
+# jira-tg-bot
+
+Внутрішній Telegram-бот для одного інстансу Jira Cloud: сповіщення про зміни в
+задачах, підписки на проєкти/задачі/JQL, регулярні звіти та прев'ю задач при
+згадці ключа в чаті.
+
+Особливість: інстанс Jira один (`JIRA_CLOUD_ID` фіксований), але авторизація —
+індивідуальна для кожного користувача через OAuth 2.0 3LO, тож права кожної
+людини поважаються.
+
+## Архітектура
+
+Два процеси:
+
+| Процес | Команда | Відповідальність |
+|---|---|---|
+| `app` | `uvicorn app.main:app` | Приймає вебхуки Jira / Telegram і OAuth callback, валідує, кладе в чергу, віддає 200 за <100 мс |
+| `worker` | `arq app.worker.WorkerSettings` | Уся бізнес-логіка: збагачення подій, перевірка прав, рендер, відправка, звіти, refresh токенів і вебхуків |
+
+Розділення обов'язкове: Jira ретраїть повільні вебхуки, що породжує дублі.
+
+Ключові рішення описані в ТЗ і продубльовані в докстрінгах модулів:
+
+- вебхуки реєструються на весь інстанс (кілька штук), маршрутизація до чатів —
+  всередині сервісу через таблицю `subscriptions`;
+- динамічні вебхуки живуть 30 днів — щоденний джоб робить `PUT /rest/api/3/webhook/refresh`;
+- перед відправкою повідомлення задача перечитується **токеном підписника**;
+  `403/404` → повідомлення не йде (`permission_denied`, не помилка).
+
+## Локальний запуск
+
+```bash
+cp .env.example .env          # заповни значення
+docker compose up --build     # postgres + redis + міграції + api + worker
+curl -s localhost:8080/health
+```
+
+`docker compose` піднімає Postgres на `localhost:5433` і Redis на `localhost:6380`
+(нестандартні порти, щоб не конфліктувати з локальними інстансами). Міграції
+виконує окремий сервіс `migrate` перед стартом `api` і `worker`.
+
+### Без Docker
+
+```bash
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+alembic upgrade head
+uvicorn app.main:app --reload --port 8080   # термінал 1
+arq app.worker.WorkerSettings               # термінал 2
+```
+
+## Конфігурація
+
+Усі змінні — у `.env.example`. Валідація відбувається при старті: якщо чогось
+бракує, процес падає одразу, а не на першому запиті.
+
+Згенерувати `ENCRYPTION_KEY`:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Про Supabase:
+
+- `DATABASE_URL` — transaction pooler, порт **6543**. Рушій налаштований з
+  `NullPool` і вимкненим кешем prepared statements, інакше під навантаженням
+  буде `DuplicatePreparedStatementError`.
+- `DATABASE_URL_DIRECT` — direct connection, порт **5432**. Використовується
+  лише Alembic'ом: pooler не тримає DDL-транзакції.
+
+## Розробка
+
+```bash
+ruff check . && ruff format --check .   # лінт
+mypy app                                # типи (strict)
+pytest --cov --cov-report=term-missing  # тести
+```
+
+Мінімальне покриття: 70% загалом, 95% для `app/jira/adf.py` і
+`app/pipeline/matcher.py`.
+
+Нова міграція:
+
+```bash
+alembic revision --autogenerate -m "опис"
+```
+
+## Деплой (Fly.io)
+
+```bash
+fly launch --no-deploy          # один раз
+fly secrets set TELEGRAM_BOT_TOKEN=... JIRA_CLIENT_SECRET=... ENCRYPTION_KEY=...
+fly deploy
+```
+
+`fly.toml` описує два процеси; `release_command` виконує `alembic upgrade head`.
+`auto_stop_machines = false` — обов'язково, інакше вебхуки Jira потраплять у
+холодний старт.
+
+## Статус реалізації
+
+- [x] **M0** — каркас, конфіг, `/health`, Docker, Alembic, CI
+- [ ] M1 — OAuth 3LO, `/start`, `/connect`, `/disconnect`, `/status`
+- [ ] M2 — Jira-клієнт, ADF-рендерер, `/issues`, `/filters`
+- [ ] M3 — вебхуки, підписки, доставка
+- [ ] M4 — налаштування шуму
+- [ ] M5 — регулярні звіти
+- [ ] M6 — issue preview
+- [ ] M7 — продакшн

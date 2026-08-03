@@ -14,9 +14,7 @@ MESSAGES: Final[dict[str, str]] = {
     "cancelled": "Скасовано.",
     "unknown_command": "Не знаю такої команди. Спробуй /help.",
     "error_generic": "Щось пішло не так. Спробуй ще раз трохи згодом.",
-    "not_connected": (
-        "Цей чат ще не підключений до Jira.\n" "Виконай /connect, щоб авторизуватися."
-    ),
+    "not_connected": ("Цей чат ще не підключений до Jira.\nВиконай /connect, щоб авторизуватися."),
     "btn_cancel": "Скасувати",
     "btn_confirm": "Підтвердити",
     "btn_open_in_jira": "Відкрити в Jira",

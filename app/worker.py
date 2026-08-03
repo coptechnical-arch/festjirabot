@@ -6,7 +6,7 @@ checks, rendering, delivery, scheduled reports, token and webhook refresh.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 from arq.connections import RedisSettings
 
@@ -49,8 +49,8 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 class WorkerSettings:
     """arq entrypoint: `arq app.worker.WorkerSettings`."""
 
-    functions = [ping]
-    cron_jobs: list[Any] = []
+    functions: ClassVar[list[Any]] = [ping]
+    cron_jobs: ClassVar[list[Any]] = []
     on_startup = startup
     on_shutdown = shutdown
     max_tries = 4

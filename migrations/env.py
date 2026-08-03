@@ -14,8 +14,8 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
-from app.db.base import Base, normalize_dsn
 from app.db import models  # noqa: F401  (imported for metadata side effects)
+from app.db.base import Base, normalize_dsn
 
 config = context.config
 if config.config_file_name is not None:
