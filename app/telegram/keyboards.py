@@ -136,33 +136,17 @@ class TargetTypeCallback(CallbackData, prefix="wtype"):
     target_type: str  # project | issue | jql
 
 
-class EventPresetCallback(CallbackData, prefix="wevt"):
-    name: str
-
-
 class UnwatchCallback(CallbackData, prefix="unw"):
     subscription_id: int
 
 
 def target_type_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(
-        text=t("btn_target_project"), callback_data=TargetTypeCallback(target_type="project")
-    )
-    builder.button(
-        text=t("btn_target_issue"), callback_data=TargetTypeCallback(target_type="issue")
-    )
-    builder.button(text=t("btn_target_jql"), callback_data=TargetTypeCallback(target_type="jql"))
-    builder.adjust(1)
-    return builder.as_markup()
-
-
-def event_preset_keyboard(
-    presets: dict[str, tuple[str, list[str], list[str] | None]],
-) -> InlineKeyboardMarkup:
-    builder = InlineKeyboardBuilder()
-    for name, (label, _events, _fields) in presets.items():
-        builder.button(text=label, callback_data=EventPresetCallback(name=name))
+    for target_type in ("project", "issue", "jql", "filter"):
+        builder.button(
+            text=t(f"btn_target_{target_type}"),
+            callback_data=TargetTypeCallback(target_type=target_type),
+        )
     builder.adjust(1)
     return builder.as_markup()
 

@@ -111,6 +111,7 @@ MESSAGES: Final[dict[str, str]] = {
     "status_webhooks_ok": "✅ {count} шт., оновити через {days} дн.",
     "status_webhooks_missing": "⚠️ не зареєстровані (сповіщень не буде)",
     "status_webhooks_expired": "❌ протермінувалися — перевір логи щоденного джоба",
+    "status_webhooks_error": "Jira відхилила реєстрацію: {reason}",
     "status_token_ok": "дійсний до {expires_at}",
     "status_token_refreshing": "оновлюється автоматично",
     "status_probe_ok": "✅ працює",

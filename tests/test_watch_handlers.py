@@ -545,3 +545,14 @@ async def test_watchlist_shows_the_filter_by_name(bot_env: Any, session_factory:
     text = session.texts[0]
     assert "Фільтр" in text
     assert "Мої баги" in text
+
+
+async def test_the_target_menu_offers_every_target_type(bot_env: Any, session_factory: Any) -> None:
+    """Including saved filters — the button, not just the callback."""
+    dispatcher, bot, session, _redis = bot_env
+    await _connect(session_factory)
+
+    await feed_update(dispatcher, bot, message_update("/watch").model_dump(mode="json"))
+
+    buttons = [b.text for row in session.calls[0].reply_markup.inline_keyboard for b in row]
+    assert buttons == ["Проєкт", "Окрема задача", "JQL-запит", "Збережений фільтр"]

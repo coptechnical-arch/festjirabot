@@ -6,9 +6,11 @@ and a daily renewal so the 30-day expiry never catches up with us.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
 
 import httpx
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
@@ -23,11 +25,36 @@ from app.logging_setup import get_logger
 log = get_logger(__name__)
 
 
+# Where the last registration outcome is left for /status to read.
+LAST_STATE_KEY = "webhooks:last_state"
+LAST_STATE_TTL_SEC = 7 * 24 * 3600
+
+
 @dataclass(frozen=True, slots=True)
 class WebhookState:
     registered: int
     renewed: bool
     reason: str = ""
+
+
+async def remember_state(redis: Redis | None, state: WebhookState) -> None:
+    """Publish the outcome so `/status` can explain a silent bot."""
+    if redis is None:
+        return
+    with suppress(Exception):  # diagnostics must never break registration
+        await redis.set(LAST_STATE_KEY, state.reason, ex=LAST_STATE_TTL_SEC)
+
+
+async def last_state(redis: Redis | None) -> str:
+    if redis is None:
+        return ""
+    try:
+        raw = await redis.get(LAST_STATE_KEY)
+    except Exception:
+        return ""
+    if raw is None:
+        return ""
+    return raw.decode() if isinstance(raw, bytes) else str(raw)
 
 
 async def _registrar_client(
@@ -114,6 +141,7 @@ async def ensure_registered(
     http: httpx.AsyncClient,
     *,
     force: bool = False,
+    redis: Redis | None = None,
 ) -> WebhookState:
     """Register the webhook set if it is missing or the project list changed."""
     client = await _registrar_client(settings, session_factory, http)
@@ -123,18 +151,24 @@ async def ensure_registered(
         projects = await watched_projects(settings, session, client)
 
     if not projects:
-        return WebhookState(0, False, reason="no_projects")
+        state = WebhookState(0, False, reason="no_projects")
+        await remember_state(redis, state)
+        return state
 
     desired_filter = webhooks.build_jql_filter(projects)
     filters_match = bool(existing) and all(
         registration.jql_filter == desired_filter for registration in existing
     )
     if existing and filters_match and not force:
-        return WebhookState(len(existing), False, reason="already_registered")
+        state = WebhookState(len(existing), False, reason="already_registered")
+        await remember_state(redis, state)
+        return state
 
     if client is None:
         log.warning("webhook_registration_skipped", reason="no_connected_account")
-        return WebhookState(0, False, reason="no_account")
+        state = WebhookState(0, False, reason="no_account")
+        await remember_state(redis, state)
+        return state
 
     try:
         async with session_scope(session_factory) as session:
@@ -146,9 +180,13 @@ async def ensure_registered(
             )
     except (JiraError, AccountRevokedError) as exc:
         log.error("webhook_registration_error", error=str(exc))
-        return WebhookState(0, False, reason="error")
+        state = WebhookState(0, False, reason=f"error: {exc}"[:200])
+        await remember_state(redis, state)
+        return state
 
-    return WebhookState(len(created), False, reason="registered")
+    state = WebhookState(len(created), False, reason="registered")
+    await remember_state(redis, state)
+    return state
 
 
 async def renew(

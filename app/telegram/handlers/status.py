@@ -15,6 +15,7 @@ import httpx
 from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
@@ -25,7 +26,7 @@ from app.db.repositories import deliveries as deliveries_repo
 from app.db.repositories import reports as reports_repo
 from app.db.repositories import subscriptions as subs_repo
 from app.i18n import t
-from app.jira import webhooks
+from app.jira import webhook_service, webhooks
 from app.jira.client import JiraClient, JiraError
 from app.jira.tokens import AccountRevokedError, DbTokenProvider
 from app.logging_setup import get_logger
@@ -44,6 +45,7 @@ def build() -> Router:
         settings: Settings,
         session_factory: async_sessionmaker[AsyncSession],
         http: httpx.AsyncClient,
+        redis: Redis,
     ) -> None:
         async with session_scope(session_factory) as session:
             chat = await chats_repo.upsert(session, **chat_payload(message))
@@ -90,7 +92,7 @@ def build() -> Router:
                 last_delivery=(
                     _local(last_delivery.created_at, timezone) if last_delivery else "—"
                 ),
-                webhooks=_webhook_state(registrations),
+                webhooks=_webhook_state(registrations, await webhook_service.last_state(redis)),
             )
         )
 
@@ -105,10 +107,18 @@ def _counter(total: int, enabled: int) -> str:
     return f"{total} (активних: {enabled})"
 
 
-def _webhook_state(registrations: Sequence[WebhookRegistration]) -> str:
-    """Dynamic webhooks expire after 30 days; surface how much is left."""
+def _webhook_state(registrations: Sequence[WebhookRegistration], last_reason: str = "") -> str:
+    """Dynamic webhooks expire after 30 days; surface how much is left.
+
+    When nothing is registered the reason from the last attempt is shown —
+    otherwise a silent bot looks identical whether nobody subscribed yet or
+    Jira refused the registration.
+    """
     if not registrations:
-        return t("status_webhooks_missing")
+        explanation = _REASONS.get(last_reason)
+        if explanation is None and last_reason.startswith("error"):
+            explanation = t("status_webhooks_error", reason=last_reason[:120])
+        return t("status_webhooks_missing") + (f"\n<i>{explanation}</i>" if explanation else "")
 
     soonest = min(item.expires_at for item in registrations)
     if soonest.tzinfo is None:
@@ -117,6 +127,12 @@ def _webhook_state(registrations: Sequence[WebhookRegistration]) -> str:
     if days_left < 0:
         return t("status_webhooks_expired")
     return t("status_webhooks_ok", count=len(registrations), days=days_left)
+
+
+_REASONS = {
+    "no_projects": "причина: у жодному чаті ще немає підписок",
+    "no_account": "причина: жоден акаунт Jira ще не підключений",
+}
 
 
 def _local(moment: datetime, timezone: str) -> str:

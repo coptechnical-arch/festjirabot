@@ -27,12 +27,16 @@ CHAT_ID = 100
 class FakeRedis:
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
+        self.jobs: list[str] = []
 
     async def set(self, key: str, value: str, ex: int | None = None) -> None:
         self.store[key] = value
 
     async def get(self, key: str) -> str | None:
         return self.store.get(key)
+
+    async def enqueue_job(self, function: str, *args: Any, **kwargs: Any) -> None:
+        self.jobs.append(function)
 
 
 @pytest.fixture

@@ -18,6 +18,7 @@ from app.db.repositories import subscriptions as subs_repo
 from app.i18n import t
 from app.logging_setup import get_logger
 from app.pipeline.quiet import resolve_zone
+from app.queue import JobEnqueuer, enqueue_webhook_sync
 from app.telegram import event_options
 from app.telegram.handlers.deps import chat_payload
 from app.telegram.keyboards import (
@@ -150,6 +151,7 @@ def build() -> Router:
         callback_data: SubscriptionSettingsCallback,
         state: FSMContext,
         session_factory: async_sessionmaker[AsyncSession],
+        redis: JobEnqueuer,
     ) -> None:
         message = callback.message
         if not isinstance(message, Message):
@@ -164,6 +166,7 @@ def build() -> Router:
                 return
 
             action = callback_data.action
+            resynced = False
             if action == "self":
                 await subs_repo.update_settings(
                     session, subscription, exclude_self=not subscription.exclude_self
@@ -210,11 +213,15 @@ def build() -> Router:
                 await subs_repo.update_settings(
                     session, subscription, enabled=not subscription.enabled
                 )
+                # Resuming may need a webhook the current filter does not cover.
+                resynced = True
 
             text, markup = _render_subscription(subscription)
 
         await callback.answer()
         await message.edit_text(text, reply_markup=markup)
+        if resynced:
+            await enqueue_webhook_sync(redis)
 
     @router.message(StateFilter(SettingsStates.entering_fields), F.text)
     async def on_fields_input(

@@ -115,7 +115,9 @@ async def send_report(ctx: dict[str, Any], report_id: int) -> str:
 
 async def sync_webhooks(ctx: dict[str, Any]) -> str:
     """Re-check which projects need webhooks after a subscription changed."""
-    state = await ensure_registered(ctx["settings"], ctx["session_factory"], ctx["http"])
+    state = await ensure_registered(
+        ctx["settings"], ctx["session_factory"], ctx["http"], redis=ctx["redis"]
+    )
     return state.reason
 
 
@@ -162,7 +164,7 @@ async def startup(ctx: dict[str, Any]) -> None:
         sender=TelegramSender(bot),
     )
 
-    state = await ensure_registered(settings, session_factory, http)
+    state = await ensure_registered(settings, session_factory, http, redis=ctx["redis"])
     log.info("webhook_state", reason=state.reason, registered=state.registered)
 
     await publish_commands(bot)
