@@ -267,7 +267,7 @@ def created_card(
     happened_at: datetime | None = None,
     site_url: str = "",
 ) -> str:
-    """`🟢 Нова задача LOKAL-3927 від zzhenka@gmail.com`.
+    """`🟢 Нова халтурка LOKAL-3927 від zzhenka@gmail.com`.
 
     A creation leads with the event rather than the person: the interesting
     part is that something new appeared, not who typed it.
@@ -275,7 +275,7 @@ def created_card(
     key = _key_link(issue.key, site_url)
     author = f" від <b>{esc(actor_name)}</b>" if actor_name else ""
     lines = [
-        f"{EVENT_TITLE_EMOJI['issue_created']} Нова задача {key}{author}",
+        f"{EVENT_TITLE_EMOJI['issue_created']} Нова халтурка {key}{author}",
         "",
         *issue_facts(issue),
     ]
