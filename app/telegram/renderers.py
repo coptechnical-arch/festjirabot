@@ -169,7 +169,7 @@ def _group_by_status(issues: Iterable[Issue]) -> list[tuple[str, list[Issue]]]:
 # --- event cards -----------------------------------------------------
 
 EVENT_TITLE_EMOJI = {
-    "issue_created": "🆕",
+    "issue_created": "🟢",
     "issue_deleted": "🗑",
     "comment": "💬",
     "attachment": "📎",
@@ -221,6 +221,12 @@ def issue_facts(issue: Issue) -> list[str]:
     ]
 
 
+def _key_link(issue_key: str, site_url: str) -> str:
+    if not site_url:
+        return f"<b>{esc(issue_key)}</b>"
+    return f'<a href="{site_url}/browse/{esc(issue_key)}">{esc(issue_key)}</a>'
+
+
 def event_header(
     emoji: str,
     actor_name: str | None,
@@ -229,13 +235,8 @@ def event_header(
     site_url: str = "",
 ) -> str:
     """`💬 Іванюк Арсен прокоментував(ла) SF-21321`, key linked when possible."""
-    key = (
-        f'<a href="{site_url}/browse/{issue_key}">{esc(issue_key)}</a>'
-        if site_url
-        else f"<b>{esc(issue_key)}</b>"
-    )
     who = f"<b>{esc(actor_name)}</b> " if actor_name else ""
-    return f"{emoji} {who}{verb} {key}".replace("  ", " ")
+    return f"{emoji} {who}{verb} {_key_link(issue_key, site_url)}".replace("  ", " ")
 
 
 def update_card(
@@ -266,10 +267,15 @@ def created_card(
     happened_at: datetime | None = None,
     site_url: str = "",
 ) -> str:
+    """`🟢 Нова задача LOKAL-3927 від zzhenka@gmail.com`.
+
+    A creation leads with the event rather than the person: the interesting
+    part is that something new appeared, not who typed it.
+    """
+    key = _key_link(issue.key, site_url)
+    author = f" від <b>{esc(actor_name)}</b>" if actor_name else ""
     lines = [
-        event_header(
-            EVENT_TITLE_EMOJI["issue_created"], actor_name, "створив(ла)", issue.key, site_url
-        ),
+        f"{EVENT_TITLE_EMOJI['issue_created']} Нова задача {key}{author}",
         "",
         *issue_facts(issue),
     ]
