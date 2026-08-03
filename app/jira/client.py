@@ -264,6 +264,20 @@ class JiraClient:
         errors = queries[0].get("errors") or []
         return [str(error) for error in errors]
 
+    async def list_project_keys(self, *, max_results: int = 50) -> list[str]:
+        """GET /rest/api/3/project/search — projects this token can browse.
+
+        Used as the fallback when nothing tells us which projects to register
+        webhooks for.
+        """
+        payload = await self.request(
+            "GET",
+            "/rest/api/3/project/search",
+            params={"maxResults": max_results, "orderBy": "key"},
+        )
+        values = (payload or {}).get("values") or []
+        return [str(item["key"]) for item in values if item.get("key")]
+
     async def search_filters(
         self, *, start_at: int = 0, max_results: int = 50, account_id: str | None = None
     ) -> FilterPage:

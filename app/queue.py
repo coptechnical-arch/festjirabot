@@ -5,7 +5,7 @@ The API process only ever enqueues; every job body lives in the worker.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Protocol
 
 from arq import ArqRedis
 
@@ -17,6 +17,7 @@ JOB_TELEGRAM_UPDATE = "process_telegram_update"
 JOB_COMPLETE_OAUTH = "complete_oauth"
 JOB_PROCESS_EVENT = "process_event"
 JOB_SEND_REPORT = "send_report"
+JOB_SYNC_WEBHOOKS = "sync_webhooks"
 
 
 async def enqueue_telegram_update(redis: ArqRedis, update: dict[str, Any]) -> None:
@@ -51,3 +52,17 @@ async def enqueue_report(redis: ArqRedis, report_id: int) -> None:
     The job id keeps a slow run from being started twice by the next tick.
     """
     await redis.enqueue_job(JOB_SEND_REPORT, report_id, _job_id=f"report:{report_id}")
+
+
+class JobEnqueuer(Protocol):
+    """arq's Redis, narrowed to what handlers need to schedule work."""
+
+    async def enqueue_job(self, function: str, *args: object, **kwargs: object) -> object: ...
+
+
+async def enqueue_webhook_sync(redis: JobEnqueuer) -> None:
+    """Re-register instance webhooks after the subscription set changed.
+
+    Debounced by job id: a burst of /watch commands collapses into one sync.
+    """
+    await redis.enqueue_job(JOB_SYNC_WEBHOOKS, _job_id="webhooks:sync", _defer_by=5)

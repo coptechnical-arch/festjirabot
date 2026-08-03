@@ -41,8 +41,12 @@
 - **Вебхуки ≠ підписки.** Atlassian дозволяє один callback URL на застосунок,
   тож сервіс реєструє кілька інстансових вебхуків із фільтром
   `project IN (...)`, а маршрутизацію до чатів робить у себе через
-  `subscriptions`. Список проєктів = `JIRA_WATCHED_PROJECTS` плюс усе, на що
-  реально підписалися чати.
+  `subscriptions`. Список проєктів визначається **з самих підписок**: ключ
+  проєкту, проєкт із ключа задачі або проєкти, названі всередині JQL/фільтра.
+  Якщо JQL не називає жодного проєкту (`assignee = currentUser()`), вебхук
+  реєструється на всі видимі власнику застосунку проєкти. Після кожної зміни
+  підписок реєстрація оновлюється сама; `JIRA_WATCHED_PROJECTS` — лише
+  необов'язковий стартовий список.
 - **Динамічні вебхуки живуть 30 днів** — щоденний cron о 03:17 UTC викликає
   `PUT /rest/api/3/webhook/refresh`. `/status` показує, скільки лишилось.
 - **Ідемпотентність.** Подія дедуплікується за `sha256` у `event_inbox`, а пара
@@ -128,7 +132,6 @@ fly secrets set \
   JIRA_CLIENT_ID="..." JIRA_CLIENT_SECRET="..." JIRA_CLOUD_ID="..." \
   JIRA_SITE_URL="https://<site>.atlassian.net" \
   JIRA_WEBHOOK_SECRET="$(openssl rand -hex 32)" \
-  JIRA_WATCHED_PROJECTS="FEST,OPS" \
   DATABASE_URL="..." DATABASE_URL_DIRECT="..." REDIS_URL="..." \
   ENCRYPTION_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')" \
   -a <app>

@@ -32,6 +32,7 @@ CHAT_ID = 100
 class FakeRedis:
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
+        self.jobs: list[str] = []
 
     async def set(self, key: str, value: str, ex: int | None = None) -> None:
         self.store[key] = value
@@ -39,20 +40,24 @@ class FakeRedis:
     async def get(self, key: str) -> str | None:
         return self.store.get(key)
 
+    async def enqueue_job(self, function: str, *args: Any, **kwargs: Any) -> None:
+        self.jobs.append(function)
+
 
 @pytest.fixture
 async def bot_env(settings: Settings, session_factory: Any) -> Any:
     session = RecordingSession()
     bot = make_bot(session)
+    redis = FakeRedis()
     async with httpx.AsyncClient() as http:
         dispatcher = create_dispatcher(
             settings=settings,
             session_factory=session_factory,
             http=http,
-            redis=FakeRedis(),  # type: ignore[arg-type]
+            redis=redis,  # type: ignore[arg-type]
             storage=MemoryStorage(),
         )
-        yield dispatcher, bot, session
+        yield dispatcher, bot, session, redis
     await bot.session.close()
 
 
@@ -104,7 +109,7 @@ def test_shortcut_arguments_are_classified(argument: str, expected: tuple[str, s
 
 
 async def test_watch_requires_a_connection(bot_env: Any) -> None:
-    dispatcher, bot, session = bot_env
+    dispatcher, bot, session, _redis = bot_env
     await feed_update(dispatcher, bot, message_update("/watch PROJ").model_dump(mode="json"))
     assert "не підключений" in session.texts[0]
 
@@ -112,7 +117,7 @@ async def test_watch_requires_a_connection(bot_env: Any) -> None:
 async def test_watch_with_a_project_argument_offers_presets(
     bot_env: Any, session_factory: Any
 ) -> None:
-    dispatcher, bot, session = bot_env
+    dispatcher, bot, session, _redis = bot_env
     await _connect(session_factory)
 
     await feed_update(dispatcher, bot, message_update("/watch PROJ").model_dump(mode="json"))
@@ -126,7 +131,7 @@ async def test_watch_with_a_project_argument_offers_presets(
 async def test_choosing_a_preset_creates_the_subscription(
     bot_env: Any, session_factory: Any
 ) -> None:
-    dispatcher, bot, session = bot_env
+    dispatcher, bot, session, _redis = bot_env
     await _connect(session_factory)
     await feed_update(dispatcher, bot, message_update("/watch PROJ").model_dump(mode="json"))
 
@@ -151,7 +156,7 @@ async def test_choosing_a_preset_creates_the_subscription(
 
 
 async def test_all_preset_leaves_the_field_filter_open(bot_env: Any, session_factory: Any) -> None:
-    dispatcher, bot, _session = bot_env
+    dispatcher, bot, _session, _redis = bot_env
     await _connect(session_factory)
     await feed_update(dispatcher, bot, message_update("/watch PROJ-7").model_dump(mode="json"))
     await feed_update(
@@ -171,7 +176,7 @@ async def test_all_preset_leaves_the_field_filter_open(bot_env: Any, session_fac
 async def test_interactive_flow_walks_through_the_states(
     bot_env: Any, session_factory: Any
 ) -> None:
-    dispatcher, bot, session = bot_env
+    dispatcher, bot, session, _redis = bot_env
     await _connect(session_factory)
 
     await feed_update(dispatcher, bot, message_update("/watch").model_dump(mode="json"))
@@ -201,7 +206,7 @@ async def test_interactive_flow_walks_through_the_states(
 
 
 async def test_invalid_project_key_is_rejected(bot_env: Any, session_factory: Any) -> None:
-    dispatcher, bot, session = bot_env
+    dispatcher, bot, session, _redis = bot_env
     await _connect(session_factory)
     await feed_update(dispatcher, bot, message_update("/watch").model_dump(mode="json"))
     await feed_update(
@@ -224,7 +229,7 @@ async def test_invalid_project_key_is_rejected(bot_env: Any, session_factory: An
 async def test_jql_target_is_validated_against_jira(
     bot_env: Any, session_factory: Any, settings: Settings
 ) -> None:
-    dispatcher, bot, session = bot_env
+    dispatcher, bot, session, _redis = bot_env
     await _connect(session_factory)
     respx.post(f"{settings.jira_api_base}/rest/api/3/jql/parse").mock(
         return_value=httpx.Response(
@@ -251,7 +256,7 @@ async def test_jql_target_is_validated_against_jira(
 async def test_watching_the_same_target_twice_updates_it(
     bot_env: Any, session_factory: Any
 ) -> None:
-    dispatcher, bot, _session = bot_env
+    dispatcher, bot, _session, _redis = bot_env
     await _connect(session_factory)
 
     for update_id, preset in ((2, "important"), (4, "all")):
@@ -277,14 +282,14 @@ async def test_watching_the_same_target_twice_updates_it(
 
 
 async def test_watchlist_is_empty_at_first(bot_env: Any, session_factory: Any) -> None:
-    dispatcher, bot, session = bot_env
+    dispatcher, bot, session, _redis = bot_env
     await _connect(session_factory)
     await feed_update(dispatcher, bot, message_update("/watchlist").model_dump(mode="json"))
     assert "ще немає підписок" in session.texts[0]
 
 
 async def test_watchlist_describes_each_subscription(bot_env: Any, session_factory: Any) -> None:
-    dispatcher, bot, session = bot_env
+    dispatcher, bot, session, _redis = bot_env
     chat_id = await _connect(session_factory)
     async with session_scope(session_factory) as db:
         await subs_repo.upsert(
@@ -305,7 +310,7 @@ async def test_watchlist_describes_each_subscription(bot_env: Any, session_facto
 
 
 async def test_unwatch_removes_the_chosen_subscription(bot_env: Any, session_factory: Any) -> None:
-    dispatcher, bot, session = bot_env
+    dispatcher, bot, session, _redis = bot_env
     chat_id = await _connect(session_factory)
     async with session_scope(session_factory) as db:
         subscription = await subs_repo.upsert(
@@ -336,7 +341,7 @@ async def test_unwatching_someone_elses_subscription_does_nothing(
     bot_env: Any, session_factory: Any
 ) -> None:
     """Subscription ids are scoped to the chat that owns them."""
-    dispatcher, bot, session = bot_env
+    dispatcher, bot, session, _redis = bot_env
     await _connect(session_factory)
     async with session_scope(session_factory) as db:
         other_chat = await chats_repo.upsert(
@@ -364,7 +369,7 @@ async def test_unwatching_someone_elses_subscription_does_nothing(
 async def test_disconnect_removes_subscriptions(bot_env: Any, session_factory: Any) -> None:
     from app.telegram.keyboards import DisconnectCallback
 
-    dispatcher, bot, _session = bot_env
+    dispatcher, bot, _session, _redis = bot_env
     chat_id = await _connect(session_factory)
     async with session_scope(session_factory) as db:
         await subs_repo.upsert(

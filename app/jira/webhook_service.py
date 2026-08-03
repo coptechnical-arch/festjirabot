@@ -59,10 +59,51 @@ async def _registrar_client(
     return JiraClient(http, settings, provider)
 
 
-async def watched_projects(settings: Settings, session: AsyncSession) -> list[str]:
-    """Configured projects, widened by whatever chats actually subscribed to."""
-    projects = set(settings.watched_projects)
-    projects.update(await subs_repo.distinct_projects(session))
+# Registering for every visible project is the last resort; Jira sites can
+# have hundreds and the jqlFilter has to stay sane.
+MAX_FALLBACK_PROJECTS = 50
+
+
+async def watched_projects(
+    settings: Settings,
+    session: AsyncSession,
+    client: JiraClient | None = None,
+) -> list[str]:
+    """Which projects the instance webhooks must cover.
+
+    Subscriptions are the source of truth — `JIRA_WATCHED_PROJECTS` is only an
+    optional seed. A JQL or filter subscription contributes the projects named
+    inside its query; when nothing names a project (say `assignee =
+    currentUser()`), the webhook is registered for every project the app owner
+    can browse, because otherwise those events would never arrive at all.
+    """
+    projects: set[str] = set(settings.watched_projects)
+    needs_everything = False
+
+    for target_type, target_value in await subs_repo.enabled_targets(session):
+        if target_type == "project":
+            projects.add(target_value.upper())
+        elif target_type == "issue":
+            key = target_value.upper()
+            if "-" in key:
+                projects.add(key.rsplit("-", 1)[0])
+        elif target_type in ("jql", "filter"):
+            named = webhooks.extract_projects_from_jql(target_value)
+            if named:
+                projects.update(named)
+            else:
+                needs_everything = True
+
+    if needs_everything and client is not None:
+        try:
+            visible = await client.list_project_keys(max_results=MAX_FALLBACK_PROJECTS)
+        except (JiraError, AccountRevokedError) as exc:
+            log.warning("project_discovery_failed", error=str(exc))
+        else:
+            if len(visible) >= MAX_FALLBACK_PROJECTS:
+                log.warning("project_discovery_truncated", limit=MAX_FALLBACK_PROJECTS)
+            projects.update(key.upper() for key in visible)
+
     return sorted(projects)
 
 
@@ -74,9 +115,11 @@ async def ensure_registered(
     force: bool = False,
 ) -> WebhookState:
     """Register the webhook set if it is missing or the project list changed."""
+    client = await _registrar_client(settings, session_factory, http)
+
     async with session_scope(session_factory) as session:
         existing = await webhooks.list_registrations(session)
-        projects = await watched_projects(settings, session)
+        projects = await watched_projects(settings, session, client)
 
     if not projects:
         return WebhookState(0, False, reason="no_projects")
@@ -88,7 +131,6 @@ async def ensure_registered(
     if existing and filters_match and not force:
         return WebhookState(len(existing), False, reason="already_registered")
 
-    client = await _registrar_client(settings, session_factory, http)
     if client is None:
         log.warning("webhook_registration_skipped", reason="no_connected_account")
         return WebhookState(0, False, reason="no_account")

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+import pytest
 import respx
 
 from app.config import Settings
@@ -314,3 +315,131 @@ async def test_jira_errors_do_not_crash_the_daily_job(
         state = await renew(settings, session_factory, http)
 
     assert state.reason == "error"
+
+
+# --- which projects get webhooks --------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("jql", "expected"),
+    [
+        ("project IN (SF, LOKAL) AND status = Done", ["SF", "LOKAL"]),
+        ("project = FEST AND assignee = currentUser()", ["FEST"]),
+        ("project in (fest, ops)", ["FEST", "OPS"]),
+        ('project = "My Proj"', ["MY PROJ"]),
+        ('project IN ("My Proj", ops)', ["MY PROJ", "OPS"]),
+        ("assignee = currentUser() AND resolution IS EMPTY", []),
+        ("", []),
+    ],
+)
+def test_projects_are_read_out_of_jql(jql: str, expected: list[str]) -> None:
+    assert webhooks.extract_projects_from_jql(jql) == expected
+
+
+@respx.mock
+async def test_a_jql_subscription_widens_the_webhook_filter(
+    session_factory: Any, settings: Settings
+) -> None:
+    """The whole point: a JQL subscription must still receive events."""
+    await _connect_owner(session_factory)
+    async with session_scope(session_factory) as session:
+        chat = await chats_repo.upsert(
+            session, telegram_chat_id=51, chat_type="private", title=None
+        )
+        await subs_repo.upsert(
+            session,
+            chat_id=chat.id,
+            target_type="jql",
+            target_value="project IN (SF, LOKAL) AND status = Done",
+            events=["issue_updated"],
+        )
+
+    route = _mock_register(settings, [71, 72])
+    async with httpx.AsyncClient() as http:
+        state = await ensure_registered(settings, session_factory, http)
+
+    assert state.reason == "registered"
+    body = json.loads(route.calls[0].request.content)
+    # OPS and PROJ come from JIRA_WATCHED_PROJECTS in the test env.
+    assert body["webhooks"][0]["jqlFilter"] == "project IN (LOKAL, OPS, PROJ, SF)"
+
+
+@respx.mock
+async def test_an_issue_subscription_contributes_its_project(
+    session_factory: Any, settings: Settings
+) -> None:
+    await _connect_owner(session_factory)
+    async with session_scope(session_factory) as session:
+        chat = await chats_repo.upsert(
+            session, telegram_chat_id=52, chat_type="private", title=None
+        )
+        await subs_repo.upsert(
+            session,
+            chat_id=chat.id,
+            target_type="issue",
+            target_value="ABC-42",
+            events=["issue_updated"],
+        )
+
+    route = _mock_register(settings, [73, 74])
+    async with httpx.AsyncClient() as http:
+        await ensure_registered(settings, session_factory, http)
+
+    assert "ABC" in json.loads(route.calls[0].request.content)["webhooks"][0]["jqlFilter"]
+
+
+@respx.mock
+async def test_a_jql_without_projects_falls_back_to_every_visible_one(
+    session_factory: Any, settings: Settings
+) -> None:
+    """`assignee = currentUser()` names no project, so listen to all of them."""
+    await _connect_owner(session_factory)
+    async with session_scope(session_factory) as session:
+        chat = await chats_repo.upsert(
+            session, telegram_chat_id=53, chat_type="private", title=None
+        )
+        await subs_repo.upsert(
+            session,
+            chat_id=chat.id,
+            target_type="jql",
+            target_value="assignee = currentUser()",
+            events=["issue_updated"],
+        )
+
+    respx.get(f"{settings.jira_api_base}/rest/api/3/project/search").mock(
+        return_value=httpx.Response(
+            200, json={"values": [{"key": "AAA"}, {"key": "BBB"}], "isLast": True}
+        )
+    )
+    route = _mock_register(settings, [75, 76])
+    async with httpx.AsyncClient() as http:
+        await ensure_registered(settings, session_factory, http)
+
+    jql_filter = json.loads(route.calls[0].request.content)["webhooks"][0]["jqlFilter"]
+    assert "AAA" in jql_filter
+    assert "BBB" in jql_filter
+
+
+@respx.mock
+async def test_disabled_subscriptions_do_not_widen_the_filter(
+    session_factory: Any, settings: Settings
+) -> None:
+    await _connect_owner(session_factory)
+    async with session_scope(session_factory) as session:
+        chat = await chats_repo.upsert(
+            session, telegram_chat_id=54, chat_type="private", title=None
+        )
+        paused = await subs_repo.upsert(
+            session,
+            chat_id=chat.id,
+            target_type="project",
+            target_value="GONE",
+            events=["issue_updated"],
+        )
+        await subs_repo.update_settings(session, paused, enabled=False)
+
+    route = _mock_register(settings, [77, 78])
+    async with httpx.AsyncClient() as http:
+        await ensure_registered(settings, session_factory, http)
+
+    assert "GONE" not in json.loads(route.calls[0].request.content)["webhooks"][0]["jqlFilter"]

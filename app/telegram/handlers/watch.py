@@ -26,6 +26,7 @@ from app.i18n import t
 from app.jira.client import JiraError
 from app.jira.tokens import AccountRevokedError
 from app.logging_setup import get_logger
+from app.queue import JobEnqueuer, enqueue_webhook_sync
 from app.telegram.handlers.deps import chat_payload
 from app.telegram.handlers.jira_deps import ChatContext, resolve_context
 from app.telegram.keyboards import (
@@ -151,6 +152,7 @@ def build() -> Router:
         settings: Settings,
         session_factory: async_sessionmaker[AsyncSession],
         http: httpx.AsyncClient,
+        redis: JobEnqueuer,
     ) -> None:
         message = callback.message
         if not isinstance(message, Message):
@@ -186,6 +188,9 @@ def build() -> Router:
         await message.answer(
             t("watch_created", target=str(target_value), preset=_label),
         )
+        # The webhook filter is derived from subscriptions, so a new one may
+        # widen it — otherwise this chat would never receive its events.
+        await enqueue_webhook_sync(redis)
         log.info(
             "subscription_created",
             chat_id=message.chat.id,
@@ -227,6 +232,7 @@ def build() -> Router:
         callback: CallbackQuery,
         callback_data: UnwatchCallback,
         session_factory: async_sessionmaker[AsyncSession],
+        redis: JobEnqueuer,
     ) -> None:
         message = callback.message
         if not isinstance(message, Message):
@@ -241,6 +247,8 @@ def build() -> Router:
 
         await callback.answer()
         await message.edit_text(t("unwatch_done") if removed else t("unwatch_missing"))
+        if removed:
+            await enqueue_webhook_sync(redis)
 
     return router
 

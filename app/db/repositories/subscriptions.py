@@ -144,6 +144,20 @@ async def distinct_projects(session: AsyncSession) -> list[str]:
     return sorted({value.upper() for value in result.scalars().all()})
 
 
+async def enabled_targets(session: AsyncSession) -> list[tuple[str, str]]:
+    """(target_type, target_value) of every enabled subscription.
+
+    Feeds webhook registration: the projects to listen to are whatever chats
+    actually subscribed to, not a hand-maintained list in the environment.
+    """
+    result = await session.execute(
+        select(Subscription.target_type, Subscription.target_value)
+        .where(Subscription.enabled.is_(True))
+        .distinct()
+    )
+    return [(row[0], row[1]) for row in result.all()]
+
+
 async def update_settings(
     session: AsyncSession,
     subscription: Subscription,

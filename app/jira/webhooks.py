@@ -16,6 +16,7 @@ Two constraints from Atlassian's docs shape this module:
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -36,6 +37,36 @@ COMMENT_EVENTS = ("comment_created", "comment_updated", "comment_deleted")
 WEBHOOK_TTL = timedelta(days=30)
 # Renew well before expiry so one failed run cannot silently kill delivery.
 RENEW_BEFORE = timedelta(days=7)
+
+
+# `project = X`, `project in (A, "B")` — enough to learn which projects a JQL
+# subscription cares about, so its events actually reach us.
+_PROJECT_CLAUSE_RE = re.compile(
+    r"\bproject\s*(?:=|in)\s*(\([^)]*\)|\"[^\"]+\"|\'[^\']+\'|[A-Za-z][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
+
+
+def extract_projects_from_jql(jql: str) -> list[str]:
+    """Project keys named in a JQL string.
+
+    Deliberately shallow: a JQL that does not name its projects returns
+    nothing, and the caller falls back to a wider registration rather than
+    guessing.
+    """
+    keys: list[str] = []
+    for match in _PROJECT_CLAUSE_RE.finditer(jql or ""):
+        raw = match.group(1).strip()
+        if raw.startswith("("):
+            # Split on commas so a quoted multi-word project name stays whole.
+            candidates = [part.strip() for part in raw[1:-1].split(",")]
+        else:
+            candidates = [raw]
+        for candidate in candidates:
+            key = candidate.strip().strip("\"'").strip().upper()
+            if key and key not in keys:
+                keys.append(key)
+    return keys
 
 
 def build_jql_filter(projects: list[str]) -> str:

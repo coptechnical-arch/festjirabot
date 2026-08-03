@@ -113,6 +113,12 @@ async def send_report(ctx: dict[str, Any], report_id: int) -> str:
     return run.status
 
 
+async def sync_webhooks(ctx: dict[str, Any]) -> str:
+    """Re-check which projects need webhooks after a subscription changed."""
+    state = await ensure_registered(ctx["settings"], ctx["session_factory"], ctx["http"])
+    return state.reason
+
+
 async def refresh_webhooks(ctx: dict[str, Any]) -> str:
     """Daily: push out the 30-day expiry of the dynamic webhooks.
 
@@ -187,6 +193,7 @@ class WorkerSettings:
         deliver_later,
         flush_batch,
         refresh_webhooks,
+        sync_webhooks,
         tick_reports,
         send_report,
     ]
