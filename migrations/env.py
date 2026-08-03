@@ -15,13 +15,17 @@ from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
 from app.db import models  # noqa: F401  (imported for metadata side effects)
-from app.db.base import Base, normalize_dsn
+from app.db.base import Base, escape_percent_signs, normalize_dsn
 
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-config.set_main_option("sqlalchemy.url", normalize_dsn(get_settings().alembic_url))
+# configparser treats "%" as interpolation, and percent-encoded passwords
+# (e.g. "%21" for "!") would crash it — hence escape_percent_signs.
+config.set_main_option(
+    "sqlalchemy.url", escape_percent_signs(normalize_dsn(get_settings().alembic_url))
+)
 target_metadata = Base.metadata
 
 

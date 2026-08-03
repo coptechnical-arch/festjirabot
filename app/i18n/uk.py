@@ -46,6 +46,8 @@ MESSAGES: Final[dict[str, str]] = {
         "/unwatch — прибрати підписку\n"
         "/watchlist — список підписок\n"
         "/settings — прев’ю, тихі години, таймзона, налаштування підписок\n"
+        "/schedule — створити регулярний звіт\n"
+        "/schedules — список звітів\n"
         "/issues — разовий запит: <code>/issues JQL</code> або пресети\n"
         "/filters — збережені фільтри Jira\n"
         "/help — ця довідка\n\n"
@@ -195,6 +197,60 @@ MESSAGES: Final[dict[str, str]] = {
         "Надішли поля через кому, наприклад:\n<code>status, assignee, priority, Sprint</code>"
     ),
     "settings_fields_invalid": "Порожній список. Приклад: <code>status, assignee</code>.",
+    # --- /schedule, /schedules ---
+    "schedule_source_prompt": (
+        "Звіт із чого робимо?\n\nНадішли JQL-запит або обери збережений фільтр Jira."
+    ),
+    "btn_source_jql": "JQL-запит",
+    "btn_source_filter": "Збережений фільтр",
+    "schedule_jql_prompt": (
+        "Надішли JQL. Наприклад:\n"
+        "<code>project = FEST AND resolution IS EMPTY ORDER BY priority DESC</code>"
+    ),
+    "schedule_filter_prompt": "Обери фільтр:",
+    "schedule_name_prompt": "Як назвати звіт? (наприклад, «Ранковий дайджест»)",
+    "schedule_frequency_prompt": "Як часто надсилати?",
+    "btn_daily": "Щодня",
+    "btn_weekly": "Щотижня",
+    "btn_monthly": "Щомісяця",
+    "schedule_dow_prompt": "У який день тижня?",
+    "schedule_dom_prompt": "Якого числа? Надішли число від 1 до 28.",
+    "schedule_time_prompt": (
+        "О котрій годині? Формат <code>ГГ:ХХ</code>, наприклад <code>09:30</code>.\n"
+        "Час у таймзоні чату ({timezone})."
+    ),
+    "schedule_time_invalid": "Не зрозумів час. Приклад: <code>09:30</code>.",
+    "schedule_dom_invalid": "Треба число від 1 до 28 (щоб звіт був у будь-якому місяці).",
+    "schedule_max_prompt": "Скільки задач максимум показувати? Надішли число (1–100).",
+    "schedule_max_invalid": "Треба число від 1 до 100.",
+    "schedule_created": (
+        "✅ Звіт «{name}» створено.\n"
+        "Наступний запуск: {next_run} ({timezone}).\n\n"
+        "Список звітів — /schedules."
+    ),
+    "schedules_title": "<b>Звіти цього чату</b>",
+    "schedules_empty": "У цьому чаті ще немає звітів. Створити — /schedule.",
+    "schedule_item": (
+        "<b>{name}</b>{state}\n"
+        "{cadence} о {at_time} ({timezone})\n"
+        "Джерело: <code>{source}</code>\n"
+        "Наступний запуск: {next_run}"
+    ),
+    "btn_report_run": "Надіслати зараз",
+    "btn_report_toggle": "Вимкнути / увімкнути",
+    "btn_report_delete": "Видалити",
+    "schedule_deleted": "Звіт видалено.",
+    "schedule_missing": "Такого звіту вже немає.",
+    "schedule_enabled": "Звіт увімкнено.",
+    "schedule_disabled": "Звіт вимкнено.",
+    "schedule_running": "Виконую…",
+    "report_not_connected": "чат не підключений до Jira",
+    "report_query_failed": "запит не виконався ({reason})",
+    "report_failed": "⚠️ Звіт «{name}» не виконався: {reason}",
+    "report_disabled_after_failures": (
+        "Це третя невдача поспіль, тому звіт вимкнено. "
+        "Перевір запит і увімкни його знову через /schedules."
+    ),
     # --- OAuth callback page ---
     "callback_page_title": "Підключення Jira",
     "callback_ok_heading": "Готово",

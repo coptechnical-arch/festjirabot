@@ -234,3 +234,67 @@ def subscription_settings_keyboard(
     builder.button(text=t("btn_back"), callback_data=SettingsCallback(action="subs"))
     builder.adjust(1)
     return builder.as_markup()
+
+
+class ScheduleSourceCallback(CallbackData, prefix="schedsrc"):
+    source: str  # jql | filter
+
+
+class FrequencyCallback(CallbackData, prefix="freq"):
+    frequency: str  # daily | weekly | monthly
+
+
+class WeekdayCallback(CallbackData, prefix="dow"):
+    day: int  # 1 = Monday ... 7 = Sunday
+
+
+class ReportActionCallback(CallbackData, prefix="rep"):
+    report_id: int
+    action: str  # run | toggle | delete
+
+
+def schedule_source_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text=t("btn_source_jql"), callback_data=ScheduleSourceCallback(source="jql"))
+    builder.button(
+        text=t("btn_source_filter"), callback_data=ScheduleSourceCallback(source="filter")
+    )
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def frequency_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for frequency, key in (
+        ("daily", "btn_daily"),
+        ("weekly", "btn_weekly"),
+        ("monthly", "btn_monthly"),
+    ):
+        builder.button(text=t(key), callback_data=FrequencyCallback(frequency=frequency))
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+WEEKDAY_LABELS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд")
+
+
+def weekday_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for index, label in enumerate(WEEKDAY_LABELS, start=1):
+        builder.button(text=label, callback_data=WeekdayCallback(day=index))
+    builder.adjust(4, 3)
+    return builder.as_markup()
+
+
+def report_actions_keyboard(report_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for action, key in (
+        ("run", "btn_report_run"),
+        ("toggle", "btn_report_toggle"),
+        ("delete", "btn_report_delete"),
+    ):
+        builder.button(
+            text=t(key), callback_data=ReportActionCallback(report_id=report_id, action=action)
+        )
+    builder.adjust(1)
+    return builder.as_markup()

@@ -36,6 +36,15 @@ def normalize_dsn(url: str) -> str:
     return url.replace("postgresql://", "postgresql+asyncpg://", 1)
 
 
+def escape_percent_signs(url: str) -> str:
+    """Double "%" so Alembic's configparser does not read it as interpolation.
+
+    Percent-encoded passwords (`%21` for `!`) are common in managed Postgres
+    connection strings and would otherwise crash `alembic upgrade`.
+    """
+    return url.replace("%", "%%")
+
+
 def create_engine(settings: Settings) -> AsyncEngine:
     return create_async_engine(
         normalize_dsn(settings.database_url),

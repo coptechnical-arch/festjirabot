@@ -36,3 +36,20 @@ def test_missing_required_field_fails_fast(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_percent_signs_are_escaped_for_alembic() -> None:
+    """A percent-encoded password must survive Alembic's configparser."""
+    from app.db.base import escape_percent_signs, normalize_dsn
+
+    dsn = "postgresql://user:pa%21%21@host:5432/db"
+    escaped = escape_percent_signs(normalize_dsn(dsn))
+    assert escaped == "postgresql+asyncpg://user:pa%%21%%21@host:5432/db"
+
+    # configparser turns "%%" back into "%", restoring the original DSN.
+    import configparser
+
+    parser = configparser.ConfigParser()
+    parser.add_section("alembic")
+    parser.set("alembic", "sqlalchemy.url", escaped)
+    assert parser.get("alembic", "sqlalchemy.url") == normalize_dsn(dsn)

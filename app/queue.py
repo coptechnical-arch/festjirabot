@@ -16,6 +16,7 @@ log = get_logger(__name__)
 JOB_TELEGRAM_UPDATE = "process_telegram_update"
 JOB_COMPLETE_OAUTH = "complete_oauth"
 JOB_PROCESS_EVENT = "process_event"
+JOB_SEND_REPORT = "send_report"
 
 
 async def enqueue_telegram_update(redis: ArqRedis, update: dict[str, Any]) -> None:
@@ -42,3 +43,11 @@ async def enqueue_process_event(redis: ArqRedis, event_id: int) -> None:
     attempt is still queued or running.
     """
     await redis.enqueue_job(JOB_PROCESS_EVENT, event_id, _job_id=f"event:{event_id}")
+
+
+async def enqueue_report(redis: ArqRedis, report_id: int) -> None:
+    """Dispatch one scheduled report.
+
+    The job id keeps a slow run from being started twice by the next tick.
+    """
+    await redis.enqueue_job(JOB_SEND_REPORT, report_id, _job_id=f"report:{report_id}")

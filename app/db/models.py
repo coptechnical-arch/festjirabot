@@ -6,7 +6,7 @@ picked up by Alembic autogenerate through `Base.metadata`.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, time
 
 from sqlalchemy import (
     BigInteger,
@@ -20,6 +20,7 @@ from sqlalchemy import (
     SmallInteger,
     String,
     Text,
+    Time,
     UniqueConstraint,
     func,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "EventInbox",
     "JiraAccount",
     "OAuthState",
+    "ScheduledReport",
     "Subscription",
     "WebhookRegistration",
 ]
@@ -272,3 +274,50 @@ class Delivery(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class ScheduledReport(Base):
+    """A recurring JQL digest for one chat.
+
+    `next_run_at` is stored in UTC but computed from the report's own
+    timezone, so a daily 09:00 report stays at 09:00 local across DST.
+    """
+
+    __tablename__ = "scheduled_reports"
+    __table_args__ = (
+        CheckConstraint("source_type IN ('jql','filter')", name="ck_reports_source_type"),
+        CheckConstraint("frequency IN ('daily','weekly','monthly')", name="ck_reports_frequency"),
+        CheckConstraint(
+            "day_of_week IS NULL OR (day_of_week BETWEEN 1 AND 7)", name="ck_reports_dow"
+        ),
+        CheckConstraint(
+            "day_of_month IS NULL OR (day_of_month BETWEEN 1 AND 28)", name="ck_reports_dom"
+        ),
+        Index("ix_scheduled_reports_due", "enabled", "next_run_at"),
+        Index("ix_scheduled_reports_chat", "chat_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    source_type: Mapped[str] = mapped_column(Text, nullable=False)
+    source_value: Mapped[str] = mapped_column(Text, nullable=False)
+    frequency: Mapped[str] = mapped_column(Text, nullable=False)
+    day_of_week: Mapped[int | None] = mapped_column(SmallInteger)
+    day_of_month: Mapped[int | None] = mapped_column(SmallInteger)
+    at_time: Mapped[time] = mapped_column(Time, nullable=False)
+    timezone: Mapped[str] = mapped_column(Text, nullable=False, server_default="Europe/Kyiv")
+    max_issues: Mapped[int] = mapped_column(Integer, nullable=False, server_default="20")
+    notify_when_empty: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Three failures in a row disable the report instead of nagging forever.
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    chat: Mapped[Chat] = relationship(lazy="selectin")

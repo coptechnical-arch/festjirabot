@@ -21,6 +21,9 @@ from app.logging_setup import configure_logging, get_logger
 from app.pipeline.delivery import deliver_later as run_deferred
 from app.pipeline.delivery import flush_batch as run_flush
 from app.pipeline.delivery import process_event as run_event
+from app.queue import enqueue_report
+from app.reports.runner import due_report_ids as due_reports
+from app.reports.runner import run_report as execute_report
 from app.telegram.bot import create_bot, create_dispatcher, feed_update
 from app.telegram.sender import TelegramSender
 
@@ -84,6 +87,30 @@ async def flush_batch(
 ) -> str:
     """Send the merged card for one batching window."""
     return await run_flush(chat_db_id, subscription_id, issue_key, **_pipeline_kwargs(ctx))
+
+
+async def tick_reports(ctx: dict[str, Any]) -> str:
+    """Once a minute: enqueue every report whose moment has come.
+
+    The tick only dispatches — one slow or broken report cannot delay the
+    others or take the loop down.
+    """
+    report_ids = await due_reports(ctx["session_factory"])
+    for report_id in report_ids:
+        await enqueue_report(ctx["redis"], report_id)
+    return f"due={len(report_ids)}"
+
+
+async def send_report(ctx: dict[str, Any], report_id: int) -> str:
+    """Run one scheduled report."""
+    run = await execute_report(
+        report_id,
+        settings=ctx["settings"],
+        session_factory=ctx["session_factory"],
+        http=ctx["http"],
+        sender=ctx["sender"],
+    )
+    return run.status
 
 
 async def refresh_webhooks(ctx: dict[str, Any]) -> str:
@@ -159,10 +186,14 @@ class WorkerSettings:
         deliver_later,
         flush_batch,
         refresh_webhooks,
+        tick_reports,
+        send_report,
     ]
     cron_jobs: ClassVar[list[Any]] = [
         # Dynamic webhooks expire after 30 days; renew daily at 03:17 UTC.
         cron(refresh_webhooks, hour=3, minute=17, run_at_startup=False),
+        # Scheduled reports are dispatched on a one-minute tick.
+        cron(tick_reports, second=5, run_at_startup=False),
     ]
     on_startup = startup
     on_shutdown = shutdown
