@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import html
 from collections.abc import Iterable, Sequence
+from datetime import datetime
 
 from app.jira.adf import render_adf
 from app.jira.schemas import Issue
+from app.pipeline.inbox import FieldChange
 
 # Status category -> indicator. Jira exposes only three category keys.
 STATUS_EMOJI = {
@@ -162,3 +164,121 @@ def _group_by_status(issues: Iterable[Issue]) -> list[tuple[str, list[Issue]]]:
     for issue in issues:
         groups.setdefault(issue.status_name, []).append(issue)
     return list(groups.items())
+
+
+# --- event cards -----------------------------------------------------
+
+EVENT_TITLE_EMOJI = {
+    "issue_created": "🆕",
+    "issue_deleted": "🗑",
+    "comment": "💬",
+    "attachment": "📎",
+}
+
+_FIELD_LABELS = {
+    "status": "Статус",
+    "assignee": "Виконавець",
+    "priority": "Пріоритет",
+    "resolution": "Резолюція",
+    "duedate": "Дедлайн",
+    "summary": "Назва",
+    "description": "Опис",
+    "labels": "Мітки",
+    "Sprint": "Спринт",
+    "Attachment": "Вкладення",
+    "reporter": "Репортер",
+    "issuetype": "Тип",
+}
+
+
+def field_label(name: str) -> str:
+    return _FIELD_LABELS.get(name, _FIELD_LABELS.get(name.lower(), name))
+
+
+def change_line(change: FieldChange) -> str:
+    """`Статус: To Do → <b>In Progress</b>`, with `—` for empty sides."""
+    before = esc(change.from_string) or "—"
+    after = esc(change.to_string) or "—"
+    return f"{esc(field_label(change.field))}: {before} → <b>{after}</b>"
+
+
+def update_card(
+    issue: Issue,
+    changes: Sequence[FieldChange],
+    *,
+    actor_name: str | None,
+    happened_at: datetime | None = None,
+) -> str:
+    """Card for `jira:issue_updated`, listing what actually changed."""
+    lines = [f"{issue_emoji(issue)} <b>{esc(issue.key)}</b> · {esc(issue.summary)}", ""]
+    lines.extend(change_line(change) for change in changes)
+    footer = _footer(actor_name, happened_at, verb="Змінив(ла)")
+    if footer:
+        lines.extend(["", footer])
+    return "\n".join(lines)
+
+
+def created_card(
+    issue: Issue, *, actor_name: str | None, happened_at: datetime | None = None
+) -> str:
+    lines = [
+        f"{EVENT_TITLE_EMOJI['issue_created']} <b>{esc(issue.key)}</b> · {esc(issue.summary)}",
+        "",
+        f"Статус: {STATUS_EMOJI.get(issue.status_category, '⚪')} {esc(issue.status_name)}",
+        f"Виконавець: {esc(issue.assignee_name)}",
+    ]
+    priority = issue.priority_name
+    if priority:
+        lines.append(f"Пріоритет: {PRIORITY_EMOJI.get(priority.lower(), '•')} {esc(priority)}")
+    footer = _footer(actor_name, happened_at, verb="Створив(ла)")
+    if footer:
+        lines.extend(["", footer])
+    return "\n".join(lines)
+
+
+def comment_card(
+    issue: Issue,
+    *,
+    author_name: str | None,
+    body: object | None,
+    action: str = "created",
+    happened_at: datetime | None = None,
+) -> str:
+    """Card for a comment. `body` is the raw ADF node, or None when deleted."""
+    verb = {
+        "created": "прокоментував(ла)",
+        "updated": "змінив(ла) коментар",
+        "deleted": "видалив(ла) коментар",
+    }[action]
+    lines = [
+        f"{EVENT_TITLE_EMOJI['comment']} <b>{esc(issue.key)}</b> · {esc(issue.summary)}",
+        "",
+        f"<b>{esc(author_name or '—')}</b> {verb}:"
+        if action == "created"
+        else f"<b>{esc(author_name or '—')}</b> {verb}",
+    ]
+    if body is not None:
+        rendered = render_adf(body, MAX_COMMENT_LEN)
+        if rendered:
+            lines.append(rendered)
+    footer = _footer(None, happened_at, verb="")
+    if footer:
+        lines.extend(["", footer])
+    return "\n".join(lines)
+
+
+def deleted_card(issue_key: str, *, actor_name: str | None) -> str:
+    """Deleted issues cannot be fetched, so only the key is known."""
+    lines = [f"{EVENT_TITLE_EMOJI['issue_deleted']} <b>{esc(issue_key)}</b> — задачу видалено"]
+    if actor_name:
+        lines.extend(["", f"<i>Видалив(ла): {esc(actor_name)}</i>"])
+    return "\n".join(lines)
+
+
+def _footer(actor_name: str | None, happened_at: datetime | None, *, verb: str) -> str:
+    parts = []
+    if actor_name and verb:
+        parts.append(f"{verb}: {esc(actor_name)}")
+    if happened_at is not None:
+        parts.append(happened_at.strftime("%d.%m %H:%M"))
+    return f"<i>{' · '.join(parts)}</i>" if parts else ""

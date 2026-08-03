@@ -56,3 +56,14 @@ async def upsert(
 async def delete_account(session: AsyncSession, account_id: int) -> None:
     """Drop the identity entirely. Chats keep existing (FK is SET NULL)."""
     await session.execute(delete(JiraAccount).where(JiraAccount.id == account_id))
+
+
+async def first_active(session: AsyncSession) -> JiraAccount | None:
+    """Oldest still-valid identity — the fallback webhook registrar."""
+    result = await session.execute(
+        select(JiraAccount)
+        .where(JiraAccount.revoked_at.is_(None))
+        .order_by(JiraAccount.created_at)
+        .limit(1)
+    )
+    return result.scalar_one_or_none()

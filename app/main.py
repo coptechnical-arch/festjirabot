@@ -15,7 +15,7 @@ from arq import create_pool
 from arq.connections import RedisSettings
 from fastapi import FastAPI
 
-from app.api import health, oauth_callback, telegram_webhook
+from app.api import health, jira_webhook, oauth_callback, telegram_webhook
 from app.config import Settings, get_settings
 from app.db.base import create_engine, create_session_factory
 from app.logging_setup import configure_logging, get_logger
@@ -69,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(oauth_callback.router)
     app.include_router(telegram_webhook.router)
+    app.include_router(jira_webhook.router)
     return app
 
 

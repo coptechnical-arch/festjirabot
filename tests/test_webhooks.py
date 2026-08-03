@@ -1,0 +1,316 @@
+"""Dynamic webhook registration and the daily renewal."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+import respx
+
+from app.config import Settings
+from app.db.base import session_scope
+from app.db.models import WebhookRegistration
+from app.db.repositories import chats as chats_repo
+from app.db.repositories import jira_accounts as accounts_repo
+from app.db.repositories import subscriptions as subs_repo
+from app.jira import webhooks
+from app.jira.client import JiraClient
+from app.jira.oauth import AtlassianProfile, TokenSet
+from app.jira.webhook_service import ensure_registered, renew
+from tests.conftest import requires_db
+from tests.test_jira_client import FakeTokens
+
+pytestmark = requires_db
+
+
+def _client(settings: Settings, http: httpx.AsyncClient) -> JiraClient:
+    return JiraClient(http, settings, FakeTokens())
+
+
+async def _connect_owner(session_factory: Any, account_id: str = "acc-owner") -> None:
+    async with session_scope(session_factory) as session:
+        await accounts_repo.upsert(
+            session,
+            profile=AtlassianProfile(account_id, "Власник", None, None),
+            tokens=TokenSet(
+                access_token="at",
+                refresh_token="rt",
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+                scopes=("read:jira-work",),
+            ),
+            cloud_id="cloud-id-123",
+        )
+
+
+def _mock_register(settings: Settings, ids: list[int]) -> Any:
+    return respx.post(f"{settings.jira_api_base}/rest/api/3/webhook").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "webhookRegistrationResult": [
+                    {"createdWebhookId": webhook_id} for webhook_id in ids
+                ]
+            },
+        )
+    )
+
+
+# --- payload shape ---------------------------------------------------
+
+
+def test_jql_filter_uses_only_supported_syntax() -> None:
+    # Dynamic webhooks accept just project/issueKey/... with =, !=, IN, NOT IN.
+    assert webhooks.build_jql_filter(["ops", "FEST"]) == "project IN (FEST, OPS)"
+
+
+def test_two_webhooks_cover_issues_and_comments() -> None:
+    definitions = webhooks.desired_webhooks(["FEST"])
+    assert len(definitions) == 2
+    events = {event for definition in definitions for event in definition["events"]}
+    assert "jira:issue_updated" in events
+    assert "comment_created" in events
+    # Attachment events are not offered by Jira for dynamic webhooks.
+    assert not any(event.startswith("attachment") for event in events)
+
+
+def test_no_projects_means_no_webhooks() -> None:
+    assert webhooks.desired_webhooks([]) == []
+
+
+def test_renewal_is_due_only_near_expiry() -> None:
+    now = datetime(2026, 8, 3, tzinfo=UTC)
+    fresh = WebhookRegistration(
+        jira_webhook_id=1, jql_filter="x", events=[], expires_at=now + timedelta(days=20)
+    )
+    stale = WebhookRegistration(
+        jira_webhook_id=2, jql_filter="x", events=[], expires_at=now + timedelta(days=3)
+    )
+    assert not webhooks.needs_renewal([fresh], now=now)
+    assert webhooks.needs_renewal([fresh, stale], now=now)
+
+
+# --- registration ----------------------------------------------------
+
+
+@respx.mock
+async def test_registration_stores_the_ids_jira_returns(
+    session_factory: Any, settings: Settings
+) -> None:
+    route = _mock_register(settings, [101, 102])
+    async with httpx.AsyncClient() as http, session_scope(session_factory) as session:
+        created = await webhooks.register(
+            _client(settings, http),
+            session,
+            url=settings.jira_webhook_url,
+            projects=["FEST"],
+        )
+
+    assert created == [101, 102]
+    body = json.loads(route.calls[0].request.content)
+    assert body["url"] == settings.jira_webhook_url
+    assert body["webhooks"][0]["jqlFilter"] == "project IN (FEST)"
+
+    async with session_scope(session_factory) as session:
+        stored = await webhooks.list_registrations(session)
+    assert [row.jira_webhook_id for row in stored] == [101, 102]
+    # Jira gives dynamic webhooks 30 days.
+    assert stored[0].expires_at > datetime.now(UTC) + timedelta(days=29)
+
+
+@respx.mock
+async def test_a_rejected_webhook_is_logged_not_stored(
+    session_factory: Any, settings: Settings
+) -> None:
+    respx.post(f"{settings.jira_api_base}/rest/api/3/webhook").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "webhookRegistrationResult": [
+                    {"createdWebhookId": 201},
+                    {"errors": ["The JQL filter is not supported"]},
+                ]
+            },
+        )
+    )
+    async with httpx.AsyncClient() as http, session_scope(session_factory) as session:
+        created = await webhooks.register(
+            _client(settings, http), session, url="https://x.test/hook", projects=["FEST"]
+        )
+    assert created == [201]
+
+
+@respx.mock
+async def test_refresh_extends_the_expiry(session_factory: Any, settings: Settings) -> None:
+    _mock_register(settings, [1, 2])
+    async with httpx.AsyncClient() as http, session_scope(session_factory) as session:
+        await webhooks.register(
+            _client(settings, http), session, url="https://x.test/hook", projects=["FEST"]
+        )
+
+    new_expiry_ms = int((datetime.now(UTC) + timedelta(days=30)).timestamp() * 1000)
+    route = respx.put(f"{settings.jira_api_base}/rest/api/3/webhook/refresh").mock(
+        return_value=httpx.Response(200, json={"expirationDate": new_expiry_ms})
+    )
+
+    async with httpx.AsyncClient() as http, session_scope(session_factory) as session:
+        expires_at = await webhooks.refresh(_client(settings, http), session)
+
+    assert expires_at is not None
+    assert json.loads(route.calls[0].request.content)["webhookIds"] == [1, 2]
+
+    async with session_scope(session_factory) as session:
+        stored = await webhooks.list_registrations(session)
+    assert all(row.expires_at == expires_at for row in stored)
+
+
+@respx.mock
+async def test_refresh_without_registrations_does_nothing(
+    session_factory: Any, settings: Settings
+) -> None:
+    route = respx.put(f"{settings.jira_api_base}/rest/api/3/webhook/refresh")
+    async with httpx.AsyncClient() as http, session_scope(session_factory) as session:
+        assert await webhooks.refresh(_client(settings, http), session) is None
+    assert route.call_count == 0
+
+
+# --- service layer ---------------------------------------------------
+
+
+@respx.mock
+async def test_ensure_registered_needs_a_connected_account(
+    session_factory: Any, settings: Settings
+) -> None:
+    async with httpx.AsyncClient() as http:
+        state = await ensure_registered(settings, session_factory, http)
+    assert state.reason == "no_account"
+
+
+@respx.mock
+async def test_ensure_registered_registers_once(session_factory: Any, settings: Settings) -> None:
+    await _connect_owner(session_factory)
+    route = _mock_register(settings, [11, 12])
+
+    async with httpx.AsyncClient() as http:
+        first = await ensure_registered(settings, session_factory, http)
+        second = await ensure_registered(settings, session_factory, http)
+
+    assert first.reason == "registered"
+    assert first.registered == 2
+    assert second.reason == "already_registered"
+    assert route.call_count == 1
+
+
+@respx.mock
+async def test_subscribed_projects_widen_the_filter(
+    session_factory: Any, settings: Settings
+) -> None:
+    """A /watch on a project outside JIRA_WATCHED_PROJECTS must still arrive."""
+    await _connect_owner(session_factory)
+    async with session_scope(session_factory) as session:
+        chat = await chats_repo.upsert(
+            session, telegram_chat_id=42, chat_type="private", title=None
+        )
+        await subs_repo.upsert(
+            session,
+            chat_id=chat.id,
+            target_type="project",
+            target_value="EXTRA",
+            events=["issue_updated"],
+        )
+
+    route = _mock_register(settings, [21, 22])
+    async with httpx.AsyncClient() as http:
+        await ensure_registered(settings, session_factory, http)
+
+    body = json.loads(route.calls[0].request.content)
+    assert body["webhooks"][0]["jqlFilter"] == "project IN (EXTRA, OPS, PROJ)"
+
+
+@respx.mock
+async def test_changed_project_list_replaces_the_registration(
+    session_factory: Any, settings: Settings
+) -> None:
+    await _connect_owner(session_factory)
+    _mock_register(settings, [31, 32])
+    async with httpx.AsyncClient() as http:
+        await ensure_registered(settings, session_factory, http)
+
+    delete_route = respx.delete(f"{settings.jira_api_base}/rest/api/3/webhook").mock(
+        return_value=httpx.Response(202)
+    )
+    async with session_scope(session_factory) as session:
+        chat = await chats_repo.upsert(
+            session, telegram_chat_id=43, chat_type="private", title=None
+        )
+        await subs_repo.upsert(
+            session,
+            chat_id=chat.id,
+            target_type="project",
+            target_value="NEW",
+            events=["issue_updated"],
+        )
+
+    async with httpx.AsyncClient() as http:
+        state = await ensure_registered(settings, session_factory, http)
+
+    assert state.reason == "registered"
+    assert delete_route.called
+    async with session_scope(session_factory) as session:
+        stored = await webhooks.list_registrations(session)
+    assert len(stored) == 2
+
+
+@respx.mock
+async def test_renew_registers_when_nothing_exists_yet(
+    session_factory: Any, settings: Settings
+) -> None:
+    await _connect_owner(session_factory)
+    route = _mock_register(settings, [41, 42])
+
+    async with httpx.AsyncClient() as http:
+        state = await renew(settings, session_factory, http)
+
+    assert state.reason == "registered"
+    assert route.called
+
+
+@respx.mock
+async def test_renew_extends_existing_webhooks(session_factory: Any, settings: Settings) -> None:
+    await _connect_owner(session_factory)
+    _mock_register(settings, [51, 52])
+    async with httpx.AsyncClient() as http:
+        await ensure_registered(settings, session_factory, http)
+
+    respx.put(f"{settings.jira_api_base}/rest/api/3/webhook/refresh").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "expirationDate": int((datetime.now(UTC) + timedelta(days=30)).timestamp() * 1000)
+            },
+        )
+    )
+    async with httpx.AsyncClient() as http:
+        state = await renew(settings, session_factory, http)
+
+    assert state.renewed
+    assert state.reason == "renewed"
+
+
+@respx.mock
+async def test_jira_errors_do_not_crash_the_daily_job(
+    session_factory: Any, settings: Settings
+) -> None:
+    await _connect_owner(session_factory)
+    _mock_register(settings, [61, 62])
+    async with httpx.AsyncClient() as http:
+        await ensure_registered(settings, session_factory, http)
+
+    respx.put(f"{settings.jira_api_base}/rest/api/3/webhook/refresh").mock(
+        return_value=httpx.Response(500)
+    )
+    async with httpx.AsyncClient() as http:
+        state = await renew(settings, session_factory, http)
+
+    assert state.reason == "error"

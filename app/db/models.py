@@ -15,20 +15,33 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     LargeBinary,
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 
-__all__ = ["Base", "Chat", "JiraAccount", "OAuthState"]
+__all__ = [
+    "Base",
+    "Chat",
+    "Delivery",
+    "EventInbox",
+    "JiraAccount",
+    "OAuthState",
+    "Subscription",
+    "WebhookRegistration",
+]
 
 CHAT_TYPES = ("private", "group", "supergroup")
+TARGET_TYPES = ("project", "issue", "jql")
+EVENT_STATUSES = ("pending", "processing", "done", "failed", "skipped")
 
 
 class JiraAccount(Base):
@@ -135,3 +148,127 @@ class OAuthState(Base):
     telegram_chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class Subscription(Base):
+    """What a chat wants to hear about.
+
+    Subscriptions are matched in-process against a single instance-wide
+    webhook stream — one Jira webhook per subscription would not scale and
+    Atlassian allows only one callback URL per app anyway.
+    """
+
+    __tablename__ = "subscriptions"
+    __table_args__ = (
+        CheckConstraint(
+            "target_type IN ('project','issue','jql')", name="ck_subscriptions_target_type"
+        ),
+        UniqueConstraint("chat_id", "target_type", "target_value", name="uq_subscriptions_target"),
+        Index("ix_subscriptions_chat_id", "chat_id"),
+        Index("ix_subscriptions_enabled", "enabled"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False
+    )
+    target_type: Mapped[str] = mapped_column(Text, nullable=False)
+    target_value: Mapped[str] = mapped_column(Text, nullable=False)
+    label: Mapped[str | None] = mapped_column(Text)
+    events: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
+    # NULL means "any field"; otherwise only these changelog fields notify.
+    field_allowlist: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    exclude_self: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    batch_window_sec: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    chat: Mapped[Chat] = relationship(lazy="selectin")
+
+    @property
+    def display_name(self) -> str:
+        return self.label or self.target_value
+
+
+class WebhookRegistration(Base):
+    """A dynamic webhook registered with Jira.
+
+    Dynamic webhooks expire after 30 days; a daily job extends them through
+    PUT /rest/api/3/webhook/refresh.
+    """
+
+    __tablename__ = "webhook_registrations"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    jira_webhook_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    jql_filter: Mapped[str] = mapped_column(Text, nullable=False)
+    events: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class EventInbox(Base):
+    """Raw webhook deliveries, deduplicated by `dedup_key`.
+
+    The API process only inserts here and enqueues a job; all interpretation
+    happens in the worker so Jira gets its 200 immediately.
+    """
+
+    __tablename__ = "event_inbox"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending','processing','done','failed','skipped')",
+            name="ck_event_inbox_status",
+        ),
+        Index("ix_event_inbox_status_received", "status", "received_at"),
+        Index("ix_event_inbox_issue_key", "issue_key"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    dedup_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    webhook_event: Mapped[str] = mapped_column(Text, nullable=False)
+    issue_key: Mapped[str | None] = mapped_column(Text)
+    actor_account_id: Mapped[str | None] = mapped_column(Text)
+    payload: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default="pending")
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class Delivery(Base):
+    """One notification attempt for (event, subscription).
+
+    The unique constraint is the idempotency guard: a retried worker job can
+    never send the same event to the same subscription twice.
+    """
+
+    __tablename__ = "deliveries"
+    __table_args__ = (
+        UniqueConstraint("event_id", "subscription_id", name="uq_deliveries_event_subscription"),
+        Index("ix_deliveries_chat_id", "chat_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    event_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("event_inbox.id", ondelete="CASCADE")
+    )
+    subscription_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("subscriptions.id", ondelete="CASCADE")
+    )
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False
+    )
+    telegram_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    # sent | skipped_permission | skipped_quiet | skipped_filtered | failed
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

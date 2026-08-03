@@ -1,0 +1,156 @@
+"""Dynamic webhook registration and renewal.
+
+Atlassian allows a single callback URL per app, so the service registers a
+small fixed set of instance-wide webhooks and routes events to chats itself.
+Registered webhooks expire after 30 days — a daily job calls
+PUT /rest/api/3/webhook/refresh to push that date out.
+
+Two constraints from Atlassian's docs shape this module:
+
+* `jqlFilter` accepts only `issueKey, project, issuetype, status, assignee,
+  reporter, issue.property, cf[id]` with `=, !=, IN, NOT IN` — hence a plain
+  `project IN (...)` filter;
+* for non-public OAuth apps events are delivered only when the *registering*
+  user is the app owner, so registration runs with a designated account.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import WebhookRegistration
+from app.jira.client import JiraClient
+from app.logging_setup import get_logger
+
+log = get_logger(__name__)
+
+# Attachment events do not exist for dynamic webhooks; attachment changes
+# arrive inside the jira:issue_updated changelog instead.
+ISSUE_EVENTS = ("jira:issue_created", "jira:issue_updated", "jira:issue_deleted")
+COMMENT_EVENTS = ("comment_created", "comment_updated", "comment_deleted")
+
+WEBHOOK_TTL = timedelta(days=30)
+# Renew well before expiry so one failed run cannot silently kill delivery.
+RENEW_BEFORE = timedelta(days=7)
+
+
+def build_jql_filter(projects: list[str]) -> str:
+    """`project IN (A, B)` — the only shape dynamic webhooks accept here."""
+    keys = ", ".join(sorted({p.strip().upper() for p in projects if p.strip()}))
+    return f"project IN ({keys})"
+
+
+def desired_webhooks(projects: list[str]) -> list[dict[str, Any]]:
+    """Issue and comment webhooks for the watched projects."""
+    if not projects:
+        return []
+    jql = build_jql_filter(projects)
+    return [
+        {"events": list(ISSUE_EVENTS), "jqlFilter": jql},
+        {"events": list(COMMENT_EVENTS), "jqlFilter": jql},
+    ]
+
+
+async def register(
+    client: JiraClient,
+    session: AsyncSession,
+    *,
+    url: str,
+    projects: list[str],
+) -> list[int]:
+    """Register the webhook set and remember the ids Jira hands back."""
+    webhooks = desired_webhooks(projects)
+    if not webhooks:
+        log.warning("webhook_registration_skipped", reason="no_projects")
+        return []
+
+    payload = {"url": url, "webhooks": webhooks}
+    response = await client.request("POST", "/rest/api/3/webhook", json=payload)
+    results = (response or {}).get("webhookRegistrationResult") or []
+
+    created: list[int] = []
+    expires_at = datetime.now(UTC) + WEBHOOK_TTL
+    for definition, outcome in zip(webhooks, results, strict=False):
+        webhook_id = outcome.get("createdWebhookId")
+        if webhook_id is None:
+            log.error("webhook_registration_failed", errors=outcome.get("errors"))
+            continue
+        session.add(
+            WebhookRegistration(
+                jira_webhook_id=int(webhook_id),
+                jql_filter=definition["jqlFilter"],
+                events=definition["events"],
+                expires_at=expires_at,
+            )
+        )
+        created.append(int(webhook_id))
+
+    await session.flush()
+    log.info("webhooks_registered", count=len(created), projects=projects)
+    return created
+
+
+async def refresh(client: JiraClient, session: AsyncSession) -> datetime | None:
+    """Extend every registered webhook. Returns the new expiry, if any."""
+    registrations = await list_registrations(session)
+    if not registrations:
+        return None
+
+    ids = [registration.jira_webhook_id for registration in registrations]
+    response = await client.request("PUT", "/rest/api/3/webhook/refresh", json={"webhookIds": ids})
+    expires_at = _parse_expiration(response) or datetime.now(UTC) + WEBHOOK_TTL
+    for registration in registrations:
+        registration.expires_at = expires_at
+    await session.flush()
+    log.info("webhooks_refreshed", count=len(ids), expires_at=expires_at.isoformat())
+    return expires_at
+
+
+async def list_registrations(session: AsyncSession) -> list[WebhookRegistration]:
+    result = await session.execute(select(WebhookRegistration).order_by(WebhookRegistration.id))
+    return list(result.scalars().all())
+
+
+async def remote_webhooks(client: JiraClient) -> list[dict[str, Any]]:
+    """GET /rest/api/3/webhook — what Jira currently has for this app."""
+    response = await client.request("GET", "/rest/api/3/webhook", params={"maxResults": 100})
+    values = (response or {}).get("values") or []
+    return list(values)
+
+
+async def unregister_all(client: JiraClient, session: AsyncSession) -> int:
+    """Remove every webhook we know about, locally and in Jira."""
+    registrations = await list_registrations(session)
+    if not registrations:
+        return 0
+    ids = [registration.jira_webhook_id for registration in registrations]
+    await client.request("DELETE", "/rest/api/3/webhook", json={"webhookIds": ids})
+    await session.execute(delete(WebhookRegistration))
+    log.info("webhooks_removed", count=len(ids))
+    return len(ids)
+
+
+def needs_renewal(registrations: list[WebhookRegistration], *, now: datetime | None = None) -> bool:
+    now = now or datetime.now(UTC)
+    for registration in registrations:
+        expires_at = registration.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        if expires_at - RENEW_BEFORE <= now:
+            return True
+    return False
+
+
+def _parse_expiration(response: Any) -> datetime | None:
+    """Jira returns `expirationDate` as epoch milliseconds."""
+    if not isinstance(response, dict):
+        return None
+    raw = response.get("expirationDate")
+    if not isinstance(raw, int | float):
+        return None
+    seconds = float(raw) / 1000 if raw > 1e11 else float(raw)
+    return datetime.fromtimestamp(seconds, tz=UTC)

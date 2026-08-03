@@ -130,3 +130,48 @@ def filters_keyboard(page: FilterPage, *, page_size: int) -> InlineKeyboardMarku
     if navigation:
         builder.row(*navigation)
     return builder.as_markup()
+
+
+class TargetTypeCallback(CallbackData, prefix="wtype"):
+    target_type: str  # project | issue | jql
+
+
+class EventPresetCallback(CallbackData, prefix="wevt"):
+    name: str
+
+
+class UnwatchCallback(CallbackData, prefix="unw"):
+    subscription_id: int
+
+
+def target_type_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text=t("btn_target_project"), callback_data=TargetTypeCallback(target_type="project")
+    )
+    builder.button(
+        text=t("btn_target_issue"), callback_data=TargetTypeCallback(target_type="issue")
+    )
+    builder.button(text=t("btn_target_jql"), callback_data=TargetTypeCallback(target_type="jql"))
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def event_preset_keyboard(
+    presets: dict[str, tuple[str, list[str], list[str] | None]],
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for name, (label, _events, _fields) in presets.items():
+        builder.button(text=label, callback_data=EventPresetCallback(name=name))
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def unwatch_keyboard(options: list[tuple[int, str]]) -> InlineKeyboardMarkup:
+    """One button per subscription; labels are truncated to fit Telegram."""
+    builder = InlineKeyboardBuilder()
+    for subscription_id, label in options:
+        text = label if len(label) <= 40 else label[:39] + "\u2026"
+        builder.button(text=text, callback_data=UnwatchCallback(subscription_id=subscription_id))
+    builder.adjust(1)
+    return builder.as_markup()

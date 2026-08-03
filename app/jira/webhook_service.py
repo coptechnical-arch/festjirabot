@@ -1,0 +1,131 @@
+"""Keeping the instance-wide webhooks alive.
+
+Runs in the worker: registration on startup when nothing is registered yet,
+and a daily renewal so the 30-day expiry never catches up with us.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.config import Settings
+from app.db.base import session_scope
+from app.db.repositories import jira_accounts as accounts_repo
+from app.db.repositories import subscriptions as subs_repo
+from app.jira import webhooks
+from app.jira.client import JiraClient, JiraError
+from app.jira.tokens import AccountRevokedError, DbTokenProvider
+from app.logging_setup import get_logger
+
+log = get_logger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class WebhookState:
+    registered: int
+    renewed: bool
+    reason: str = ""
+
+
+async def _registrar_client(
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    http: httpx.AsyncClient,
+) -> JiraClient | None:
+    """Client for the account that owns the app, when we can find one."""
+    async with session_scope(session_factory) as session:
+        account = None
+        if settings.jira_webhook_owner_account_id:
+            account = await accounts_repo.get_by_atlassian_id(
+                session, settings.jira_webhook_owner_account_id
+            )
+            if account is None:
+                log.warning(
+                    "webhook_owner_not_connected",
+                    atlassian_account_id=settings.jira_webhook_owner_account_id,
+                )
+        if account is None:
+            account = await accounts_repo.first_active(session)
+            if account is not None and settings.jira_webhook_owner_account_id:
+                log.warning("webhook_owner_fallback")
+        if account is None:
+            return None
+        account_id = account.id
+
+    provider = DbTokenProvider(account_id, session_factory, http, settings)
+    return JiraClient(http, settings, provider)
+
+
+async def watched_projects(settings: Settings, session: AsyncSession) -> list[str]:
+    """Configured projects, widened by whatever chats actually subscribed to."""
+    projects = set(settings.watched_projects)
+    projects.update(await subs_repo.distinct_projects(session))
+    return sorted(projects)
+
+
+async def ensure_registered(
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    http: httpx.AsyncClient,
+    *,
+    force: bool = False,
+) -> WebhookState:
+    """Register the webhook set if it is missing or the project list changed."""
+    async with session_scope(session_factory) as session:
+        existing = await webhooks.list_registrations(session)
+        projects = await watched_projects(settings, session)
+
+    if not projects:
+        return WebhookState(0, False, reason="no_projects")
+
+    desired_filter = webhooks.build_jql_filter(projects)
+    filters_match = bool(existing) and all(
+        registration.jql_filter == desired_filter for registration in existing
+    )
+    if existing and filters_match and not force:
+        return WebhookState(len(existing), False, reason="already_registered")
+
+    client = await _registrar_client(settings, session_factory, http)
+    if client is None:
+        log.warning("webhook_registration_skipped", reason="no_connected_account")
+        return WebhookState(0, False, reason="no_account")
+
+    try:
+        async with session_scope(session_factory) as session:
+            if existing:
+                # The project list changed; replace rather than accumulate.
+                await webhooks.unregister_all(client, session)
+            created = await webhooks.register(
+                client, session, url=settings.jira_webhook_url, projects=projects
+            )
+    except (JiraError, AccountRevokedError) as exc:
+        log.error("webhook_registration_error", error=str(exc))
+        return WebhookState(0, False, reason="error")
+
+    return WebhookState(len(created), False, reason="registered")
+
+
+async def renew(
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    http: httpx.AsyncClient,
+) -> WebhookState:
+    """Daily job: extend the 30-day expiry of every registered webhook."""
+    client = await _registrar_client(settings, session_factory, http)
+    if client is None:
+        return WebhookState(0, False, reason="no_account")
+
+    try:
+        async with session_scope(session_factory) as session:
+            expires_at = await webhooks.refresh(client, session)
+    except (JiraError, AccountRevokedError) as exc:
+        log.error("webhook_refresh_error", error=str(exc))
+        return WebhookState(0, False, reason="error")
+
+    if expires_at is None:
+        # Nothing registered yet — do it now instead of waiting a day.
+        return await ensure_registered(settings, session_factory, http)
+    return WebhookState(0, True, reason="renewed")

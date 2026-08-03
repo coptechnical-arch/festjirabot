@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     jira_site_url: str
     jira_webhook_secret: SecretStr
     jira_watched_projects: str = ""
+    # Atlassian delivers dynamic webhooks to non-public OAuth apps only when
+    # the registering user owns the app; leave empty to use the first
+    # connected account and rely on the log warning.
+    jira_webhook_owner_account_id: str = ""
 
     # --- Infrastructure ---
     database_url: str

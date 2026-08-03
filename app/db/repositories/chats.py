@@ -59,9 +59,12 @@ async def unbind_account(session: AsyncSession, chat: Chat) -> None:
 async def purge_chat_data(session: AsyncSession, chat: Chat) -> None:
     """Delete everything scoped to this chat on /disconnect.
 
-    Subscriptions and scheduled reports are added in later milestones; each
-    gains a delete here so /disconnect keeps meaning "forget this chat".
+    Scheduled reports join this list in M5; /disconnect must keep meaning
+    "forget this chat".
     """
+    from app.db.repositories import subscriptions as subs_repo
+
+    await subs_repo.remove_all_for_chat(session, chat.id)
     await session.flush()
 
 

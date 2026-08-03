@@ -40,7 +40,14 @@
    але не тут). Бот — confidential client, тож CSRF-захист забезпечує
    одноразовий `state` з TTL 10 хв. Колонка `oauth_states.code_verifier`
    залишена nullable, щоб увімкнути PKCE однією зміною.
-3. **`/disconnect` не відкликає токен на боці Atlassian** — програмного
+3. **Немає подій вкладень.** Динамічні вебхуки не пропонують
+   `attachment_created`/`attachment_deleted` — зміни вкладень приходять
+   усередині `jira:issue_updated` як поле `Attachment`, тому підписка
+   `attachment` матчиться саме так.
+4. **Вебхуки доставляються лише власнику застосунку.** Для непублічних OAuth-
+   застосунків Atlassian надсилає події, тільки якщо їх зареєстрував власник
+   app — тому є `JIRA_WEBHOOK_OWNER_ACCOUNT_ID`.
+5. **`/disconnect` не відкликає токен на боці Atlassian** — програмного
    revoke-ендпоїнта не існує (підтверджено співробітником Atlassian у
    девелоперській спільноті). Бот видаляє токени та дані чату локально і дає
    користувачу посилання на <https://id.atlassian.com/manage-profile/apps>,
@@ -128,7 +135,7 @@ fly deploy
 - [x] **M0** — каркас, конфіг, `/health`, Docker, Alembic, CI
 - [x] **M1** — OAuth 3LO, `/start`, `/connect`, `/disconnect`, `/status`
 - [x] **M2** — Jira-клієнт, ADF-рендерер, `/issues`, `/filters`
-- [ ] M3 — вебхуки, підписки, доставка
+- [x] **M3** — вебхуки, підписки, доставка
 - [ ] M4 — налаштування шуму
 - [ ] M5 — регулярні звіти
 - [ ] M6 — issue preview

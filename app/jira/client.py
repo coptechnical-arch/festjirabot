@@ -21,6 +21,7 @@ import httpx
 from app.config import Settings
 from app.jira.schemas import (
     DEFAULT_ISSUE_FIELDS,
+    Comment,
     FilterPage,
     FilterSummary,
     SearchPage,
@@ -194,6 +195,24 @@ class JiraClient:
         result: dict[str, Any] = await self.request(
             "GET", f"/rest/api/3/issue/{issue_key}", params=params or None
         )
+        return result
+
+    async def get_comment(self, issue_key: str, comment_id: str) -> Comment:
+        """GET /rest/api/3/issue/{issueIdOrKey}/comment/{id}.
+
+        Fetched with the subscriber's token so comment-level visibility
+        restrictions are enforced by Jira, not guessed by us.
+        """
+        payload = await self.request("GET", f"/rest/api/3/issue/{issue_key}/comment/{comment_id}")
+        return Comment.model_validate(payload or {})
+
+    async def get_project(self, project_key: str) -> dict[str, Any]:
+        """GET /rest/api/3/project/{projectIdOrKey}.
+
+        Used as the permission probe for deleted issues, which can no longer
+        be fetched themselves.
+        """
+        result: dict[str, Any] = await self.request("GET", f"/rest/api/3/project/{project_key}")
         return result
 
     async def search_issues(

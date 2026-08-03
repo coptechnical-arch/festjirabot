@@ -42,6 +42,9 @@ MESSAGES: Final[dict[str, str]] = {
         "/connect — підключити акаунт Jira\n"
         "/disconnect — відключити акаунт і видалити дані цього чату\n"
         "/status — стан підключення\n"
+        "/watch — підписати чат на проєкт, задачу або JQL\n"
+        "/unwatch — прибрати підписку\n"
+        "/watchlist — список підписок\n"
         "/issues — разовий запит: <code>/issues JQL</code> або пресети\n"
         "/filters — збережені фільтри Jira\n"
         "/help — ця довідка\n\n"
@@ -124,6 +127,30 @@ MESSAGES: Final[dict[str, str]] = {
     "filters_title": "Збережені фільтри",
     "filters_empty": "У цього акаунта немає збережених фільтрів у Jira.",
     "filter_without_jql": "У цього фільтра немає JQL.",
+    # --- /watch, /unwatch, /watchlist ---
+    "btn_target_project": "Проєкт",
+    "btn_target_issue": "Окрема задача",
+    "btn_target_jql": "JQL-запит",
+    "watch_choose_type": "На що підписати цей чат?",
+    "watch_prompt_project": "Надішли ключ проєкту, наприклад <code>FEST</code>.",
+    "watch_prompt_issue": "Надішли ключ задачі, наприклад <code>FEST-123</code>.",
+    "watch_prompt_jql": (
+        "Надішли JQL-запит. Наприклад:\n<code>project = FEST AND assignee = currentUser()</code>"
+    ),
+    "watch_invalid_project": "Це не схоже на ключ проєкту. Приклад: <code>FEST</code>.",
+    "watch_invalid_issue": "Це не схоже на ключ задачі. Приклад: <code>FEST-123</code>.",
+    "watch_value_empty": "Порожнє значення. Спробуй ще раз або /cancel.",
+    "watch_choose_events": "Підписка на <code>{target}</code>.\nПро що повідомляти?",
+    "watch_created": (
+        "✅ Підписка створена: <code>{target}</code> ({preset}).\n\n"
+        "Список підписок — /watchlist, прибрати — /unwatch."
+    ),
+    "watch_state_lost": "Діалог перервався. Почни з /watch.",
+    "watchlist_title": "<b>Підписки цього чату</b>",
+    "watchlist_empty": "У цьому чаті ще немає підписок. Створити — /watch.",
+    "unwatch_pick": "Яку підписку прибрати?",
+    "unwatch_done": "Підписку видалено.",
+    "unwatch_missing": "Такої підписки вже немає.",
     # --- OAuth callback page ---
     "callback_page_title": "Підключення Jira",
     "callback_ok_heading": "Готово",

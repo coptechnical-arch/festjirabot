@@ -9,14 +9,18 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
+from arq import cron
 from arq.connections import RedisSettings
 
 from app.config import Settings, get_settings
 from app.db.base import create_engine, create_session_factory
 from app.http import create_http_client
 from app.jira.oauth_service import complete_connect
+from app.jira.webhook_service import ensure_registered, renew
 from app.logging_setup import configure_logging, get_logger
+from app.pipeline.delivery import process_event as run_event
 from app.telegram.bot import create_bot, create_dispatcher, feed_update
+from app.telegram.sender import TelegramSender
 
 log = get_logger(__name__)
 
@@ -42,6 +46,28 @@ async def complete_oauth(ctx: dict[str, Any], state: str, code: str) -> str:
         bot=ctx["bot"],
     )
     return "ok" if outcome.ok else "failed"
+
+
+async def process_event(ctx: dict[str, Any], event_id: int) -> str:
+    """Match a stored Jira event against subscriptions and deliver it."""
+    result = await run_event(
+        event_id,
+        settings=ctx["settings"],
+        session_factory=ctx["session_factory"],
+        http=ctx["http"],
+        redis=ctx["redis"],
+        sender=ctx["sender"],
+    )
+    return f"sent={result.sent} skipped={result.skipped} failed={result.failed}"
+
+
+async def refresh_webhooks(ctx: dict[str, Any]) -> str:
+    """Daily: push out the 30-day expiry of the dynamic webhooks.
+
+    Without this the bot goes quiet after a month with nothing in the logs.
+    """
+    state = await renew(ctx["settings"], ctx["session_factory"], ctx["http"])
+    return state.reason
 
 
 async def startup(ctx: dict[str, Any]) -> None:
@@ -75,7 +101,11 @@ async def startup(ctx: dict[str, Any]) -> None:
         http=http,
         bot=bot,
         dispatcher=dispatcher,
+        sender=TelegramSender(bot),
     )
+
+    state = await ensure_registered(settings, session_factory, http)
+    log.info("webhook_state", reason=state.reason, registered=state.registered)
 
     await bot.set_webhook(
         settings.telegram_webhook_url,
@@ -96,8 +126,17 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 class WorkerSettings:
     """arq entrypoint: `arq app.worker.WorkerSettings`."""
 
-    functions: ClassVar[list[Any]] = [ping, process_telegram_update, complete_oauth]
-    cron_jobs: ClassVar[list[Any]] = []
+    functions: ClassVar[list[Any]] = [
+        ping,
+        process_telegram_update,
+        complete_oauth,
+        process_event,
+        refresh_webhooks,
+    ]
+    cron_jobs: ClassVar[list[Any]] = [
+        # Dynamic webhooks expire after 30 days; renew daily at 03:17 UTC.
+        cron(refresh_webhooks, hour=3, minute=17, run_at_startup=False),
+    ]
     on_startup = startup
     on_shutdown = shutdown
     max_tries = 4

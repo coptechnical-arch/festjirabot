@@ -15,6 +15,7 @@ log = get_logger(__name__)
 
 JOB_TELEGRAM_UPDATE = "process_telegram_update"
 JOB_COMPLETE_OAUTH = "complete_oauth"
+JOB_PROCESS_EVENT = "process_event"
 
 
 async def enqueue_telegram_update(redis: ArqRedis, update: dict[str, Any]) -> None:
@@ -32,3 +33,12 @@ async def enqueue_telegram_update(redis: ArqRedis, update: dict[str, Any]) -> No
 
 async def enqueue_complete_oauth(redis: ArqRedis, *, state: str, code: str) -> None:
     await redis.enqueue_job(JOB_COMPLETE_OAUTH, state, code, _job_id=f"oauth:{state}")
+
+
+async def enqueue_process_event(redis: ArqRedis, event_id: int) -> None:
+    """Hand a stored Jira event to the worker.
+
+    The job id makes a re-enqueue of the same event a no-op while the first
+    attempt is still queued or running.
+    """
+    await redis.enqueue_job(JOB_PROCESS_EVENT, event_id, _job_id=f"event:{event_id}")
