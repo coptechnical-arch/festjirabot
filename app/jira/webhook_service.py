@@ -135,28 +135,35 @@ async def watched_projects(
     currentUser()`), the webhook is registered for every project the app owner
     can browse, because otherwise those events would never arrive at all.
     """
-    projects: set[str] = set(settings.watched_projects)
+    # Explicit first: if the site has more projects than the webhooks can
+    # cover, the ones someone actually subscribed to must not be the ones cut.
+    explicit: list[str] = [key.upper() for key in settings.watched_projects]
     needs_everything = False
 
     for target_type, target_value in await subs_repo.enabled_targets(session):
         if target_type == "project":
-            projects.add(target_value.upper())
+            explicit.append(target_value.upper())
         elif target_type == "issue":
             key = target_value.upper()
             if "-" in key:
-                projects.add(key.rsplit("-", 1)[0])
+                explicit.append(key.rsplit("-", 1)[0])
         elif target_type == "jql":
             named = webhooks.extract_projects_from_jql(target_value)
             if named:
-                projects.update(named)
+                explicit.extend(named)
             else:
                 needs_everything = True
         elif target_type == "filter":
             named = await _projects_of_filter(client, target_value)
             if named:
-                projects.update(named)
+                explicit.extend(named)
             else:
                 needs_everything = True
+
+    projects: list[str] = []
+    for key in explicit:
+        if key and key not in projects:
+            projects.append(key)
 
     if needs_everything and client is not None:
         try:
@@ -166,9 +173,12 @@ async def watched_projects(
         else:
             if len(visible) >= MAX_FALLBACK_PROJECTS:
                 log.warning("project_discovery_truncated", limit=MAX_FALLBACK_PROJECTS)
-            projects.update(key.upper() for key in visible)
+            for key in sorted(visible):
+                upper = key.upper()
+                if upper not in projects:
+                    projects.append(upper)
 
-    return sorted(projects)
+    return projects
 
 
 async def _projects_of_filter(client: JiraClient | None, filter_id: str) -> list[str]:
@@ -207,9 +217,11 @@ async def ensure_registered(
         await remember_state(redis, state)
         return state
 
-    desired_filter = webhooks.build_jql_filter(projects)
-    filters_match = bool(existing) and all(
-        registration.jql_filter == desired_filter for registration in existing
+    desired_filters = {
+        definition["jqlFilter"] for definition in webhooks.desired_webhooks(projects)
+    }
+    filters_match = (
+        bool(existing) and {registration.jql_filter for registration in existing} == desired_filters
     )
     if existing and filters_match and not force:
         state = WebhookState(len(existing), False, reason="already_registered")

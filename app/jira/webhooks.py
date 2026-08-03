@@ -71,39 +71,63 @@ def extract_projects_from_jql(jql: str) -> list[str]:
     return keys
 
 
-# Jira rejects an over-long filter, and a webhook that covers a hundred
-# projects is a sign the subscription should name them instead.
+# One filter stays short enough for Jira to accept; more projects than that
+# get their own webhook rather than being dropped.
 MAX_FILTER_PROJECTS = 25
+MAX_FILTER_CHUNKS = 5
 
 
-def build_jql_filter(projects: list[str]) -> str:
+def build_jql_filter(projects: Sequence[str]) -> str:
     """`project IN ("A", "B")` — the only shape dynamic webhooks accept here.
 
     Values are quoted: an unquoted key that happens to be a JQL keyword (or a
     project *name* with a space) makes Jira answer "Could not parse JQL" and
     refuse the whole registration.
     """
-    keys = sorted({value.strip().upper() for value in projects if value.strip()})
-    if len(keys) > MAX_FILTER_PROJECTS:
-        log.warning(
-            "webhook_filter_truncated",
-            kept=MAX_FILTER_PROJECTS,
-            dropped=len(keys) - MAX_FILTER_PROJECTS,
-        )
-        keys = keys[:MAX_FILTER_PROJECTS]
-    quoted = ", ".join(f'"{key}"' for key in keys)
+    quoted = ", ".join(f'"{key}"' for key in _normalise(projects))
     return f"project IN ({quoted})"
 
 
-def desired_webhooks(projects: list[str]) -> list[dict[str, Any]]:
-    """Issue and comment webhooks for the watched projects."""
-    if not projects:
-        return []
-    jql = build_jql_filter(projects)
-    return [
-        {"events": list(ISSUE_EVENTS), "jqlFilter": jql},
-        {"events": list(COMMENT_EVENTS), "jqlFilter": jql},
+def _normalise(projects: Sequence[str]) -> list[str]:
+    seen: list[str] = []
+    for value in projects:
+        key = value.strip().upper()
+        if key and key not in seen:
+            seen.append(key)
+    return seen
+
+
+def project_chunks(projects: Sequence[str]) -> list[list[str]]:
+    """Split the projects across filters, keeping the given order.
+
+    Order matters: the caller puts the projects someone explicitly subscribed
+    to first, so if a site has more projects than we can cover, the ones that
+    are actually watched are never the ones left out.
+    """
+    keys = _normalise(projects)
+    chunks = [
+        keys[start : start + MAX_FILTER_PROJECTS]
+        for start in range(0, len(keys), MAX_FILTER_PROJECTS)
     ]
+    if len(chunks) > MAX_FILTER_CHUNKS:
+        dropped = sum(len(chunk) for chunk in chunks[MAX_FILTER_CHUNKS:])
+        log.warning(
+            "webhook_projects_dropped",
+            dropped=dropped,
+            kept=MAX_FILTER_CHUNKS * MAX_FILTER_PROJECTS,
+        )
+        chunks = chunks[:MAX_FILTER_CHUNKS]
+    return chunks
+
+
+def desired_webhooks(projects: Sequence[str]) -> list[dict[str, Any]]:
+    """Issue and comment webhooks covering every watched project."""
+    definitions: list[dict[str, Any]] = []
+    for chunk in project_chunks(projects):
+        jql = build_jql_filter(chunk)
+        definitions.append({"events": list(ISSUE_EVENTS), "jqlFilter": jql})
+        definitions.append({"events": list(COMMENT_EVENTS), "jqlFilter": jql})
+    return definitions
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,7 +147,7 @@ async def register(
     session: AsyncSession,
     *,
     url: str,
-    projects: list[str],
+    projects: Sequence[str],
 ) -> RegistrationResult:
     """Register the webhook set and remember the ids Jira hands back.
 
