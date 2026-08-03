@@ -67,6 +67,9 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# `pytest` (unlike `python -m pytest`) does not put the project root on
+# sys.path, so `from tests.conftest import ...` fails in CI without this.
+pythonpath = ["."]
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.coverage.run]
