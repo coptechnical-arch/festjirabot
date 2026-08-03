@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import pytest
@@ -30,6 +30,10 @@ _TEST_ENV = {
 for _key, _value in _TEST_ENV.items():
     os.environ[_key] = _value
 
+# Integration tests run only when a throwaway Postgres is available.
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
+requires_db = pytest.mark.skipif(not TEST_DATABASE_URL, reason="TEST_DATABASE_URL is not set")
+
 
 @pytest.fixture
 def settings() -> Any:
@@ -46,3 +50,34 @@ def _reset_settings_cache() -> Iterator[None]:
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+@pytest.fixture
+async def db_engine() -> AsyncIterator[Any]:
+    """Engine against the test database with a freshly created schema."""
+    if not TEST_DATABASE_URL:
+        pytest.skip("TEST_DATABASE_URL is not set")
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from app.db import models  # noqa: F401  (registers tables on Base.metadata)
+    from app.db.base import Base, normalize_dsn
+
+    engine = create_async_engine(normalize_dsn(TEST_DATABASE_URL), poolclass=NullPool)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+    try:
+        yield engine
+    finally:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+        await engine.dispose()
+
+
+@pytest.fixture
+async def session_factory(db_engine: Any) -> Any:
+    from app.db.base import create_session_factory
+
+    return create_session_factory(db_engine)

@@ -2,7 +2,7 @@
 
 Keys are stable identifiers; adding a second language means adding another
 module with the same keys and switching the lookup in `app.i18n.t`.
-Values may contain `{placeholders}` formatted by the caller.
+Values may contain `{placeholders}` formatted by the caller and Telegram HTML.
 """
 
 from __future__ import annotations
@@ -14,12 +14,105 @@ MESSAGES: Final[dict[str, str]] = {
     "cancelled": "Скасовано.",
     "unknown_command": "Не знаю такої команди. Спробуй /help.",
     "error_generic": "Щось пішло не так. Спробуй ще раз трохи згодом.",
-    "not_connected": ("Цей чат ще не підключений до Jira.\nВиконай /connect, щоб авторизуватися."),
+    "not_connected": "Цей чат ще не підключений до Jira.\nВиконай /connect, щоб авторизуватися.",
+    "callback_not_yours": "Ця кнопка призначена для того, хто почав дію.",
     "btn_cancel": "Скасувати",
     "btn_confirm": "Підтвердити",
     "btn_open_in_jira": "Відкрити в Jira",
-    # --- health/ops ---
-    "health_ok": "Все працює.",
+    "btn_connect": "Підключити Jira",
+    "btn_understand_connect": "Розумію, підключити",
+    "btn_disconnect_confirm": "Так, відключити",
+    # --- /start, /help ---
+    "start": (
+        "Привіт! Я підключаю <b>Jira</b> до цього чату.\n\n"
+        "Що вмію:\n"
+        "• сповіщення про зміни в задачах, коментарі та вкладення;\n"
+        "• підписки на проєкт, окрему задачу або JQL;\n"
+        "• регулярні звіти за розкладом;\n"
+        "• прев'ю задачі, коли хтось згадує її ключ у чаті.\n\n"
+        "Кожен авторизується своїм акаунтом Jira, тож я показую лише те, "
+        "до чого в тебе є доступ.\n\n"
+        "Почни з /connect."
+    ),
+    "help": (
+        "<b>Команди</b>\n\n"
+        "/connect — підключити акаунт Jira\n"
+        "/disconnect — відключити акаунт і видалити дані цього чату\n"
+        "/status — стан підключення\n"
+        "/help — ця довідка\n\n"
+        "Багатокроковий діалог можна перервати командою /cancel."
+    ),
+    # --- /connect ---
+    "connect_intro": (
+        "Зараз відкриється сторінка Atlassian. Після підтвердження доступу "
+        "повертайся сюди — я напишу, що все готово.\n\n"
+        "Посилання дійсне {ttl_min} хв."
+    ),
+    "connect_group_warning": (
+        "⚠️ <b>Увага: це груповий чат.</b>\n\n"
+        "Бот працюватиме під акаунтом того, хто натисне кнопку нижче. "
+        "Це означає, що <b>всі учасники цієї групи</b> бачитимуть задачі, "
+        "коментарі та звіти, доступні саме твоєму акаунту Jira.\n\n"
+        "Якщо в групі є люди, яким не варто цього бачити — краще підключай "
+        "Jira в особистому чаті зі мною."
+    ),
+    "connect_already": (
+        "Цей чат уже підключений: <b>{display_name}</b>.\n"
+        "Щоб перепідключити інший акаунт, спершу виконай /disconnect."
+    ),
+    "connect_success": (
+        "✅ Готово. Чат підключений до Jira як <b>{display_name}</b>.\n\n"
+        "Далі: /watch — підписатися на проєкт або задачу, /status — стан підключення."
+    ),
+    "connect_wrong_cloud": (
+        "❌ Цей акаунт не має доступу до нашого інстансу Jira "
+        '(<a href="{site_url}">{site_url}</a>).\n\n'
+        "Авторизуйся акаунтом, який має доступ до цього сайту, "
+        "і спробуй /connect ще раз."
+    ),
+    "connect_failed": ("❌ Не вдалося завершити підключення: {reason}\n\nСпробуй /connect ще раз."),
+    "connect_state_expired": ("Посилання застаріло або вже використане. Виконай /connect ще раз."),
+    # --- /disconnect ---
+    "disconnect_confirm": (
+        "Відключити Jira від цього чату?\n\n"
+        "Я видалю збережені токени, підписки та звіти цього чату. "
+        "Цю дію не можна скасувати."
+    ),
+    "disconnect_done": (
+        "Відключено. Токени та налаштування цього чату видалені.\n\n"
+        "Atlassian не дає застосункам відкликати доступ програмно, тож якщо "
+        "хочеш прибрати дозвіл повністю — зроби це вручну на сторінці "
+        '<a href="{manage_url}">підключених застосунків Atlassian</a>.'
+    ),
+    "disconnect_nothing": "Тут і не було чого відключати.",
+    # --- /status ---
+    "status_connected": (
+        "<b>Стан підключення</b>\n\n"
+        "Акаунт: <b>{display_name}</b>\n"
+        'Сайт: <a href="{site_url}">{site_url}</a>\n'
+        "Підключив: {connected_by}\n"
+        "Токен: {token_state}\n"
+        "Перевірка доступу до Jira: {probe}"
+    ),
+    "status_token_ok": "дійсний до {expires_at} UTC",
+    "status_token_refreshing": "оновлюється автоматично",
+    "status_probe_ok": "✅ працює",
+    "status_probe_failed": "❌ не вдалося ({reason})",
+    "status_not_connected": ("Цей чат не підключений до Jira.\nВиконай /connect, щоб почати."),
+    # --- token lifecycle ---
+    "account_revoked": (
+        "⚠️ Доступ до Jira для цього чату більше не діє (токен відкликано або "
+        "протермінований). Виконай /connect, щоб авторизуватися заново.\n\n"
+        "Підписки та звіти я зберіг — вони запрацюють одразу після підключення."
+    ),
+    # --- OAuth callback page ---
+    "callback_page_title": "Підключення Jira",
+    "callback_ok_heading": "Готово",
+    "callback_ok_text": "Можеш повертатися в Telegram — підтвердження надійде в чат.",
+    "callback_error_heading": "Не вдалося",
+    "callback_error_text": (
+        "Посилання застаріло або вже використане. Виконай /connect у Telegram ще раз."
+    ),
 }
 
 

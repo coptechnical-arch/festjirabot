@@ -27,6 +27,21 @@
 - перед відправкою повідомлення задача перечитується **токеном підписника**;
   `403/404` → повідомлення не йде (`permission_denied`, не помилка).
 
+## Відхилення від ТЗ (обмеження Atlassian API)
+
+Два пункти ТЗ виявилися нереалізовними так, як описано — рішення узгоджені:
+
+1. **PKCE не використовується.** Atlassian Cloud 3LO не документує
+   `code_challenge`/`code_verifier` (вони є в Confluence Server і в MCP-флоу,
+   але не тут). Бот — confidential client, тож CSRF-захист забезпечує
+   одноразовий `state` з TTL 10 хв. Колонка `oauth_states.code_verifier`
+   залишена nullable, щоб увімкнути PKCE однією зміною.
+2. **`/disconnect` не відкликає токен на боці Atlassian** — програмного
+   revoke-ендпоїнта не існує (підтверджено співробітником Atlassian у
+   девелоперській спільноті). Бот видаляє токени та дані чату локально і дає
+   користувачу посилання на <https://id.atlassian.com/manage-profile/apps>,
+   де grant прибирається вручну.
+
 ## Локальний запуск
 
 ```bash
@@ -76,6 +91,13 @@ mypy app                                # типи (strict)
 pytest --cov --cov-report=term-missing  # тести
 ```
 
+Інтеграційні тести працюють проти справжнього Postgres і вмикаються змінною
+`TEST_DATABASE_URL`; без неї вони скіпаються:
+
+```bash
+TEST_DATABASE_URL=postgresql+asyncpg://jira@127.0.0.1:5433/jira_bot pytest
+```
+
 Мінімальне покриття: 70% загалом, 95% для `app/jira/adf.py` і
 `app/pipeline/matcher.py`.
 
@@ -100,7 +122,7 @@ fly deploy
 ## Статус реалізації
 
 - [x] **M0** — каркас, конфіг, `/health`, Docker, Alembic, CI
-- [ ] M1 — OAuth 3LO, `/start`, `/connect`, `/disconnect`, `/status`
+- [x] **M1** — OAuth 3LO, `/start`, `/connect`, `/disconnect`, `/status`
 - [ ] M2 — Jira-клієнт, ADF-рендерер, `/issues`, `/filters`
 - [ ] M3 — вебхуки, підписки, доставка
 - [ ] M4 — налаштування шуму

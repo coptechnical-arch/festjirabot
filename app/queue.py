@@ -1,0 +1,34 @@
+"""Job names and enqueue helpers.
+
+The API process only ever enqueues; every job body lives in the worker.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from arq import ArqRedis
+
+from app.logging_setup import get_logger
+
+log = get_logger(__name__)
+
+JOB_TELEGRAM_UPDATE = "process_telegram_update"
+JOB_COMPLETE_OAUTH = "complete_oauth"
+
+
+async def enqueue_telegram_update(redis: ArqRedis, update: dict[str, Any]) -> None:
+    """Hand a raw Telegram update to the worker.
+
+    `_job_id` deduplicates Telegram's own retries of the same update_id.
+    """
+    update_id = update.get("update_id")
+    await redis.enqueue_job(
+        JOB_TELEGRAM_UPDATE,
+        update,
+        _job_id=f"tg:{update_id}" if update_id is not None else None,
+    )
+
+
+async def enqueue_complete_oauth(redis: ArqRedis, *, state: str, code: str) -> None:
+    await redis.enqueue_job(JOB_COMPLETE_OAUTH, state, code, _job_id=f"oauth:{state}")
