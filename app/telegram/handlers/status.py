@@ -53,6 +53,8 @@ def build() -> Router:
                 return
 
             account_id = account.id
+            cloud_id = account.cloud_id
+            site_url = account.site_url or settings.jira_site_url
             label = account_label(chat)
             expires_at = account.access_expires_at
             timezone = chat.timezone
@@ -65,7 +67,7 @@ def build() -> Router:
             registrations = await webhooks.list_registrations(session)
 
         tokens = DbTokenProvider(account_id, session_factory, http, settings)
-        client = JiraClient(http, settings, tokens)
+        client = JiraClient(http, settings, tokens, cloud_id=cloud_id)
         try:
             await client.get_myself()
             probe = t("status_probe_ok")
@@ -80,7 +82,7 @@ def build() -> Router:
             t(
                 "status_connected",
                 display_name=html.escape(label),
-                site_url=settings.jira_site_url,
+                site_url=site_url,
                 token_state=t("status_token_ok", expires_at=_local(expires_at, timezone)),
                 probe=probe,
                 subscriptions=_counter(len(subscriptions), enabled_subs),

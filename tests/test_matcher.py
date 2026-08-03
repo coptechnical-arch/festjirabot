@@ -283,3 +283,26 @@ def test_changed_summary_is_restricted_by_the_allowlist() -> None:
 def test_decision_helpers_are_symmetric() -> None:
     assert Decision.yes().deliver
     assert not Decision.no(SkipReason.DISABLED).deliver
+
+
+# --- custom fields ----------------------------------------------------
+
+
+def test_the_custom_field_checkbox_matches_any_custom_field() -> None:
+    sub = subscription(field_allowlist=["customfield_*"])
+    event = updated_event(fields=[("Story Points", "3", "5")])
+    event.changed_fields = ["customfield_10011"]
+    assert decide(event, sub, subscriber_account_id=SUBSCRIBER).deliver
+
+
+def test_the_custom_field_checkbox_ignores_system_fields() -> None:
+    sub = subscription(field_allowlist=["customfield_*"])
+    event = updated_event(fields=[("status", "To Do", "Done")])
+    assert decide(event, sub, subscriber_account_id=SUBSCRIBER).reason is SkipReason.FIELD_FILTERED
+
+
+def test_a_specific_custom_field_still_matches_exactly() -> None:
+    sub = subscription(field_allowlist=["customfield_10011"])
+    event = updated_event(fields=[("Story Points", "3", "5")])
+    event.changed_fields = ["customfield_10011"]
+    assert decide(event, sub, subscriber_account_id=SUBSCRIBER).deliver

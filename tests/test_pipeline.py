@@ -582,3 +582,75 @@ async def test_finished_events_are_not_reprocessed(
     result = await run(session_factory, settings, event_id, sender)
     assert result.status == status
     assert sender.sent == []
+
+
+# --- filter subscriptions ---------------------------------------------
+
+
+@respx.mock
+async def test_filter_subscription_resolves_its_jql_from_jira(
+    session_factory: Any, settings: Settings
+) -> None:
+    """The filter id is stored, so its current JQL decides every event."""
+    await setup_chat(session_factory, target_type="filter", target_value="10001")
+    filter_route = respx.get(f"{settings.jira_api_base}/rest/api/3/filter/10001").mock(
+        return_value=httpx.Response(
+            200, json={"id": "10001", "name": "Мої баги", "jql": "type = Bug"}
+        )
+    )
+    search = respx.post(f"{settings.jira_api_base}/rest/api/3/search/jql").mock(
+        return_value=httpx.Response(200, json={"issues": [{"key": "PROJ-1"}], "isLast": True})
+    )
+    mock_issue(settings)
+    event_id = await store(session_factory, issue_updated_payload())
+    assert event_id is not None
+
+    sender = FakeSender()
+    result = await run(session_factory, settings, event_id, sender)
+
+    assert result.sent == 1
+    assert filter_route.called
+    import json as _json
+
+    probe = _json.loads(search.calls[0].request.content)["jql"]
+    assert "type = Bug" in probe
+    assert "key = PROJ-1" in probe
+
+
+@respx.mock
+async def test_filter_subscription_stays_quiet_when_the_issue_is_outside(
+    session_factory: Any, settings: Settings
+) -> None:
+    await setup_chat(session_factory, target_type="filter", target_value="10001")
+    respx.get(f"{settings.jira_api_base}/rest/api/3/filter/10001").mock(
+        return_value=httpx.Response(
+            200, json={"id": "10001", "name": "Мої баги", "jql": "type = Bug"}
+        )
+    )
+    respx.post(f"{settings.jira_api_base}/rest/api/3/search/jql").mock(
+        return_value=httpx.Response(200, json={"issues": [], "isLast": True})
+    )
+    event_id = await store(session_factory, issue_updated_payload())
+    assert event_id is not None
+
+    sender = FakeSender()
+    await run(session_factory, settings, event_id, sender)
+
+    assert sender.sent == []
+    assert await deliveries(session_factory) == []
+
+
+@respx.mock
+async def test_a_deleted_filter_does_not_deliver(session_factory: Any, settings: Settings) -> None:
+    await setup_chat(session_factory, target_type="filter", target_value="10001")
+    respx.get(f"{settings.jira_api_base}/rest/api/3/filter/10001").mock(
+        return_value=httpx.Response(404)
+    )
+    event_id = await store(session_factory, issue_updated_payload())
+    assert event_id is not None
+
+    sender = FakeSender()
+    await run(session_factory, settings, event_id, sender)
+
+    assert sender.sent == []
+    assert await deliveries(session_factory) == []

@@ -42,7 +42,7 @@ __all__ = [
 ]
 
 CHAT_TYPES = ("private", "group", "supergroup")
-TARGET_TYPES = ("project", "issue", "jql")
+TARGET_TYPES = ("project", "issue", "jql", "filter")
 EVENT_STATUSES = ("pending", "processing", "done", "failed", "skipped")
 
 
@@ -58,7 +58,10 @@ class JiraAccount(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     atlassian_account_id: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    # Which Jira site this identity authorised, learned from
+    # accessible-resources rather than from configuration.
     cloud_id: Mapped[str] = mapped_column(Text, nullable=False)
+    site_url: Mapped[str | None] = mapped_column(Text)
     email: Mapped[str | None] = mapped_column(Text)
     display_name: Mapped[str | None] = mapped_column(Text)
     avatar_url: Mapped[str | None] = mapped_column(Text)
@@ -163,7 +166,8 @@ class Subscription(Base):
     __tablename__ = "subscriptions"
     __table_args__ = (
         CheckConstraint(
-            "target_type IN ('project','issue','jql')", name="ck_subscriptions_target_type"
+            "target_type IN ('project','issue','jql','filter')",
+            name="ck_subscriptions_target_type",
         ),
         UniqueConstraint("chat_id", "target_type", "target_value", name="uq_subscriptions_target"),
         Index("ix_subscriptions_chat_id", "chat_id"),

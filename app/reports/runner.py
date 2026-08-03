@@ -72,7 +72,10 @@ async def run_report(
         )
 
     client = JiraClient(
-        http, settings, DbTokenProvider(snapshot.account_id, session_factory, http, settings)
+        http,
+        settings,
+        DbTokenProvider(snapshot.account_id, session_factory, http, settings),
+        cloud_id=snapshot.cloud_id,
     )
 
     try:
@@ -119,7 +122,7 @@ async def run_report(
 
     text = issue_list(
         issues,
-        settings.jira_site_url,
+        snapshot.site_url or settings.jira_site_url,
         title=snapshot.name,
         subtitle=f"{_today_label(snapshot.timezone)}, {snapshot.cadence}",
         total=len(issues),
@@ -144,6 +147,8 @@ class _Snapshot:
     cadence: str
     telegram_chat_id: int
     account_id: int | None
+    cloud_id: str | None
+    site_url: str
 
     @classmethod
     def of(cls, report: ScheduledReport) -> _Snapshot:
@@ -157,6 +162,8 @@ class _Snapshot:
             cadence=describe(report.frequency, report.day_of_week, report.day_of_month),
             telegram_chat_id=report.chat.telegram_chat_id,
             account_id=report.chat.jira_account_id,
+            cloud_id=report.chat.jira_account.cloud_id if report.chat.jira_account else None,
+            site_url=(report.chat.jira_account.site_url or "") if report.chat.jira_account else "",
         )
 
 

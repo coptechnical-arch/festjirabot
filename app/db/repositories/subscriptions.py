@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, or_, select
+from sqlalchemy import ColumnElement, CursorResult, delete, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,10 +33,10 @@ async def candidates_for_event(
 ) -> list[Subscription]:
     """Enabled subscriptions that could possibly match this issue.
 
-    Project and issue targets are filtered in SQL; JQL targets always come
-    back because only Jira can decide them.
+    Project and issue targets are filtered in SQL; JQL and filter targets
+    always come back because only Jira can decide them.
     """
-    conditions = [Subscription.target_type == "jql"]
+    conditions: list[ColumnElement[bool]] = [Subscription.target_type.in_(("jql", "filter"))]
     if project_key:
         conditions.append(
             (Subscription.target_type == "project") & (Subscription.target_value == project_key)

@@ -298,3 +298,71 @@ def report_actions_keyboard(report_id: int) -> InlineKeyboardMarkup:
         )
     builder.adjust(1)
     return builder.as_markup()
+
+
+class EventToggleCallback(CallbackData, prefix="evt"):
+    """One checkbox on the notification screen."""
+
+    key: str
+
+
+class EventBulkCallback(CallbackData, prefix="evtb"):
+    action: str  # all | none | done
+
+
+class WatchFilterCallback(CallbackData, prefix="wflt"):
+    filter_id: str
+
+
+class WatchFilterPageCallback(CallbackData, prefix="wfltp"):
+    start_at: int
+
+
+def event_checkbox_keyboard(selected: set[str] | list[str]) -> InlineKeyboardMarkup:
+    """The checkbox screen: one row per option, then bulk actions."""
+    from app.telegram.event_options import EVENT_OPTIONS
+
+    chosen = set(selected)
+    builder = InlineKeyboardBuilder()
+    for option in EVENT_OPTIONS:
+        mark = "✅" if option.key in chosen else "☐"
+        builder.button(
+            text=f"{mark} {option.label}",
+            callback_data=EventToggleCallback(key=option.key),
+        )
+    builder.button(text=t("btn_select_all"), callback_data=EventBulkCallback(action="all"))
+    builder.button(text=t("btn_select_none"), callback_data=EventBulkCallback(action="none"))
+    builder.button(text=t("btn_done"), callback_data=EventBulkCallback(action="done"))
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def watch_filters_keyboard(page: FilterPage, *, page_size: int) -> InlineKeyboardMarkup:
+    """Saved filters to subscribe to, with offset navigation."""
+    builder = InlineKeyboardBuilder()
+    for saved in page.values:
+        label = saved.name if len(saved.name) <= 40 else saved.name[:39] + "…"
+        star = "⭐ " if saved.favourite else ""
+        builder.button(text=f"{star}{label}", callback_data=WatchFilterCallback(filter_id=saved.id))
+    builder.adjust(1)
+
+    navigation: list[InlineKeyboardButton] = []
+    if page.start_at > 0:
+        navigation.append(
+            InlineKeyboardButton(
+                text=t("btn_prev"),
+                callback_data=WatchFilterPageCallback(
+                    start_at=max(0, page.start_at - page_size)
+                ).pack(),
+            )
+        )
+    if not page.is_last:
+        navigation.append(
+            InlineKeyboardButton(
+                text=t("btn_next"),
+                callback_data=WatchFilterPageCallback(start_at=page.start_at + page_size).pack(),
+            )
+        )
+    if navigation:
+        builder.row(*navigation)
+    return builder.as_markup()

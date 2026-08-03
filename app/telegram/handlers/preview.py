@@ -90,8 +90,8 @@ def build() -> Router:
 
             issue = Issue.model_validate(raw)
             await message.reply(
-                compact_issue_card(issue, settings.jira_site_url),
-                reply_markup=open_issue_keyboard(issue.browse_url(settings.jira_site_url)),
+                compact_issue_card(issue, context.site_url),
+                reply_markup=open_issue_keyboard(issue.browse_url(context.site_url)),
             )
 
     return router

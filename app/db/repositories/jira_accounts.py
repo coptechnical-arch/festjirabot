@@ -29,6 +29,7 @@ async def upsert(
     profile: AtlassianProfile,
     tokens: TokenSet,
     cloud_id: str,
+    site_url: str | None = None,
 ) -> JiraAccount:
     """Create or re-link an identity after a successful OAuth exchange.
 
@@ -41,6 +42,8 @@ async def upsert(
         session.add(account)
 
     account.cloud_id = cloud_id
+    if site_url:
+        account.site_url = site_url
     account.email = profile.email
     account.display_name = profile.display_name
     account.avatar_url = profile.avatar_url

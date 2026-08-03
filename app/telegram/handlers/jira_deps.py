@@ -25,6 +25,7 @@ class ChatContext:
     account_id: int
     atlassian_account_id: str
     client: JiraClient
+    site_url: str
 
 
 async def resolve_context(
@@ -48,13 +49,16 @@ async def resolve_context(
             return None
         account_id = account.id
         atlassian_account_id = account.atlassian_account_id
+        cloud_id = account.cloud_id
+        site_url = account.site_url or settings.jira_site_url
 
     provider = DbTokenProvider(account_id, session_factory, http, settings)
     return ChatContext(
         chat_id=message.chat.id,
         account_id=account_id,
         atlassian_account_id=atlassian_account_id,
-        client=JiraClient(http, settings, provider),
+        client=JiraClient(http, settings, provider, cloud_id=cloud_id),
+        site_url=site_url,
     )
 
 
@@ -71,11 +75,14 @@ async def context_for_chat(
             return None
         account_id = chat.jira_account.id
         atlassian_account_id = chat.jira_account.atlassian_account_id
+        cloud_id = chat.jira_account.cloud_id
+        site_url = chat.jira_account.site_url or settings.jira_site_url
 
     provider = DbTokenProvider(account_id, session_factory, http, settings)
     return ChatContext(
         chat_id=telegram_chat_id,
         account_id=account_id,
         atlassian_account_id=atlassian_account_id,
-        client=JiraClient(http, settings, provider),
+        client=JiraClient(http, settings, provider, cloud_id=cloud_id),
+        site_url=site_url,
     )

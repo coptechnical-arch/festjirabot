@@ -187,6 +187,36 @@ def has_expected_cloud(resources: list[dict[str, Any]], cloud_id: str) -> bool:
     return any(resource.get("id") == cloud_id for resource in resources)
 
 
+@dataclass(frozen=True, slots=True)
+class JiraSite:
+    """The Jira site an authorisation grants access to."""
+
+    cloud_id: str
+    url: str
+    name: str
+
+
+def choose_site(resources: list[dict[str, Any]], expected_cloud_id: str = "") -> JiraSite | None:
+    """Pick the site this grant is for.
+
+    With `JIRA_CLOUD_ID` configured the bot is pinned to that site and anything
+    else is refused; without it, the site simply comes from the grant, which is
+    what makes the deployment work without knowing cloud ids up front.
+    """
+    for resource in resources:
+        cloud_id = str(resource.get("id") or "")
+        if not cloud_id:
+            continue
+        if expected_cloud_id and cloud_id != expected_cloud_id:
+            continue
+        return JiraSite(
+            cloud_id=cloud_id,
+            url=str(resource.get("url") or "").rstrip("/"),
+            name=str(resource.get("name") or ""),
+        )
+    return None
+
+
 def needs_refresh(expires_at: datetime, *, now: datetime | None = None) -> bool:
     """True once the access token is within REFRESH_MARGIN of expiring."""
     now = now or datetime.now(UTC)

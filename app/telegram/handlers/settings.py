@@ -18,10 +18,14 @@ from app.db.repositories import subscriptions as subs_repo
 from app.i18n import t
 from app.logging_setup import get_logger
 from app.pipeline.quiet import resolve_zone
+from app.telegram import event_options
 from app.telegram.handlers.deps import chat_payload
 from app.telegram.keyboards import (
+    EventBulkCallback,
+    EventToggleCallback,
     SettingsCallback,
     SubscriptionSettingsCallback,
+    event_checkbox_keyboard,
     settings_keyboard,
     subscription_list_keyboard,
     subscription_settings_keyboard,
@@ -179,6 +183,23 @@ def build() -> Router:
                     await subs_repo.update_settings(
                         session, subscription, clear_field_allowlist=True
                     )
+            elif action == "events":
+                # Reuse the same checkbox screen the /watch flow ends with.
+                selection = event_options.from_subscription(
+                    list(subscription.events),
+                    subscription.field_allowlist,
+                    subscription.exclude_self,
+                )
+                await state.update_data(
+                    subscription_id=subscription.id, selection=sorted(selection)
+                )
+                await state.set_state(SettingsStates.choosing_events)
+                await callback.answer()
+                await message.answer(
+                    t("settings_events_prompt", target=subscription.display_name),
+                    reply_markup=event_checkbox_keyboard(selection),
+                )
+                return
             elif action == "custom":
                 await state.update_data(subscription_id=subscription.id)
                 await state.set_state(SettingsStates.entering_fields)
@@ -220,6 +241,81 @@ def build() -> Router:
         await state.clear()
         await message.answer(text, reply_markup=markup)
 
+    @router.callback_query(
+        EventToggleCallback.filter(), StateFilter(SettingsStates.choosing_events)
+    )
+    async def on_event_toggle(
+        callback: CallbackQuery,
+        callback_data: EventToggleCallback,
+        state: FSMContext,
+    ) -> None:
+        message = callback.message
+        if not isinstance(message, Message):
+            await callback.answer()
+            return
+
+        data = await state.get_data()
+        selection = set(data.get("selection") or ())
+        selection.symmetric_difference_update({callback_data.key})
+        await state.update_data(selection=sorted(selection))
+
+        await callback.answer()
+        await message.edit_reply_markup(reply_markup=event_checkbox_keyboard(selection))
+
+    @router.callback_query(EventBulkCallback.filter(), StateFilter(SettingsStates.choosing_events))
+    async def on_event_bulk(
+        callback: CallbackQuery,
+        callback_data: EventBulkCallback,
+        state: FSMContext,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        message = callback.message
+        if not isinstance(message, Message):
+            await callback.answer()
+            return
+
+        data = await state.get_data()
+        selection = set(data.get("selection") or ())
+
+        if callback_data.action in ("all", "none"):
+            selection = (
+                {option.key for option in event_options.EVENT_OPTIONS}
+                if callback_data.action == "all"
+                else set()
+            )
+            await state.update_data(selection=sorted(selection))
+            await callback.answer()
+            await message.edit_reply_markup(reply_markup=event_checkbox_keyboard(selection))
+            return
+
+        if not selection:
+            await callback.answer(t("watch_no_events"), show_alert=True)
+            return
+
+        subscription_id = data.get("subscription_id")
+        events, field_allowlist, exclude_self = event_options.to_subscription(selection)
+        async with session_scope(session_factory) as session:
+            subscription = (
+                await subs_repo.get(session, int(subscription_id)) if subscription_id else None
+            )
+            if subscription is None:
+                await state.clear()
+                await callback.answer(t("unwatch_missing"), show_alert=True)
+                return
+            subscription.events = events
+            await subs_repo.update_settings(
+                session,
+                subscription,
+                exclude_self=exclude_self,
+                field_allowlist=field_allowlist,
+                clear_field_allowlist=field_allowlist is None,
+            )
+            text, markup = _render_subscription(subscription)
+
+        await state.clear()
+        await callback.answer()
+        await message.answer(text, reply_markup=markup)
+
     return router
 
 
@@ -227,6 +323,7 @@ class SettingsStates(StatesGroup):
     entering_quiet = State()
     entering_timezone = State()
     entering_fields = State()
+    choosing_events = State()
 
 
 def parse_quiet_hours(raw: str) -> tuple[int | None, int | None] | None:

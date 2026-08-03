@@ -20,10 +20,11 @@ from app.db.repositories import oauth_states as states_repo
 from app.i18n import t
 from app.jira.oauth import (
     AtlassianProfile,
+    JiraSite,
     OAuthError,
+    choose_site,
     exchange_code,
     fetch_accessible_resources,
-    has_expected_cloud,
 )
 from app.logging_setup import get_logger
 
@@ -63,11 +64,13 @@ async def complete_connect(
         log.warning("oauth_exchange_failed", chat_id=chat_id, error_code=exc.code)
         return await _reply(bot, chat_id, t("connect_failed", reason=exc.code or "помилка обміну"))
 
-    if not has_expected_cloud(resources, settings.jira_cloud_id):
+    site = choose_site(resources, settings.jira_cloud_id)
+    if site is None:
         log.warning("oauth_wrong_cloud", chat_id=chat_id)
-        return await _reply(bot, chat_id, t("connect_wrong_cloud", site_url=settings.jira_site_url))
+        expected = settings.jira_site_url or "нашого інстансу Jira"
+        return await _reply(bot, chat_id, t("connect_wrong_cloud", site_url=expected))
 
-    profile = await _fetch_profile(http, settings, tokens.access_token)
+    profile = await _fetch_profile(http, settings, tokens.access_token, site)
     if profile is None:
         return await _reply(
             bot, chat_id, t("connect_failed", reason="не вдалося прочитати профіль")
@@ -75,7 +78,7 @@ async def complete_connect(
 
     async with session_scope(session_factory) as session:
         account = await accounts_repo.upsert(
-            session, profile=profile, tokens=tokens, cloud_id=settings.jira_cloud_id
+            session, profile=profile, tokens=tokens, cloud_id=site.cloud_id, site_url=site.url
         )
         chat = await chats_repo.get_by_telegram_id(session, chat_id)
         if chat is None:
@@ -95,12 +98,14 @@ async def complete_connect(
         "oauth_connected",
         chat_id=chat_id,
         atlassian_account_id=profile.account_id,
+        cloud_id=site.cloud_id,
+        site_url=site.url,
     )
     return await _reply(bot, chat_id, t("connect_success", display_name=display_name), ok=True)
 
 
 async def _fetch_profile(
-    http: httpx.AsyncClient, settings: Settings, access_token: str
+    http: httpx.AsyncClient, settings: Settings, access_token: str, site: JiraSite
 ) -> AtlassianProfile | None:
     """GET /rest/api/3/myself with the freshly issued token.
 
@@ -109,7 +114,7 @@ async def _fetch_profile(
     """
     try:
         response = await http.get(
-            f"{settings.jira_api_base}/rest/api/3/myself",
+            f"{settings.jira_api_base_for(site.cloud_id)}/rest/api/3/myself",
             headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
         )
     except httpx.HTTPError as exc:

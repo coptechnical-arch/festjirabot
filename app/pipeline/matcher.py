@@ -14,6 +14,8 @@ from enum import StrEnum
 from app.db.models import Subscription
 from app.pipeline.inbox import ParsedEvent
 
+CUSTOM_FIELD_PREFIX = "customfield_"
+
 
 class SkipReason(StrEnum):
     NOT_MATCHED = "not_matched"
@@ -54,6 +56,7 @@ def targets_issue(subscription: Subscription, event: ParsedEvent) -> bool | None
         return event.project_key == target.upper()
     if subscription.target_type == "issue":
         return event.issue_key.upper() == target.upper()
+    # jql and filter targets can only be answered by Jira itself.
     return None
 
 
@@ -116,7 +119,14 @@ def _fields_pass(event: ParsedEvent, subscription: Subscription) -> bool:
 
     wanted = {value.strip().lower() for value in allowlist if value}
     seen = {value.lower() for value in (*event.changed_fields, *event.changed_field_names)}
-    return bool(wanted & seen)
+    if wanted & seen:
+        return True
+
+    # "any custom field" is a checkbox of its own: Jira reports those as
+    # customfield_<id>, which no exact allowlist entry would ever match.
+    if CUSTOM_FIELD_PREFIX + "*" in wanted:
+        return any(field.startswith(CUSTOM_FIELD_PREFIX) for field in seen)
+    return False
 
 
 def changed_summary(event: ParsedEvent, allowlist: list[str] | None) -> list[str]:

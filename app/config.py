@@ -26,8 +26,10 @@ class Settings(BaseSettings):
     # --- Atlassian ---
     jira_client_id: str
     jira_client_secret: SecretStr
-    jira_cloud_id: str
-    jira_site_url: str
+    # Both optional: the values come from the OAuth grant. Set them to pin the
+    # bot to one particular Jira site.
+    jira_cloud_id: str = ""
+    jira_site_url: str = ""
     jira_webhook_secret: SecretStr
     jira_watched_projects: str = ""
     # Atlassian delivers dynamic webhooks to non-public OAuth apps only when
@@ -54,10 +56,17 @@ class Settings(BaseSettings):
     issue_preview_throttle_sec: int = 600
     default_max_issues: int = Field(default=20, ge=1, le=100)
 
-    @field_validator("public_base_url", "jira_site_url")
+    @field_validator("public_base_url")
     @classmethod
-    def _strip_trailing_slash(cls, v: str) -> str:
-        if not v.startswith("https://") and not v.startswith("http://"):
+    def _require_absolute_url(cls, v: str) -> str:
+        if not v.startswith(("https://", "http://")):
+            raise ValueError("must be an absolute http(s) URL")
+        return v.rstrip("/")
+
+    @field_validator("jira_site_url")
+    @classmethod
+    def _optional_absolute_url(cls, v: str) -> str:
+        if v and not v.startswith(("https://", "http://")):
             raise ValueError("must be an absolute http(s) URL")
         return v.rstrip("/")
 
@@ -79,9 +88,13 @@ class Settings(BaseSettings):
         """Direct (non-pooler) URL for DDL; falls back to the pooler URL."""
         return self.database_url_direct or self.database_url
 
+    def jira_api_base_for(self, cloud_id: str | None = None) -> str:
+        """API base for a cloud id; falls back to the configured pin."""
+        return f"https://api.atlassian.com/ex/jira/{cloud_id or self.jira_cloud_id}"
+
     @property
     def jira_api_base(self) -> str:
-        return f"https://api.atlassian.com/ex/jira/{self.jira_cloud_id}"
+        return self.jira_api_base_for()
 
     @property
     def oauth_redirect_uri(self) -> str:

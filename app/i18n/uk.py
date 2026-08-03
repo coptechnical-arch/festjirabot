@@ -140,6 +140,11 @@ MESSAGES: Final[dict[str, str]] = {
     "btn_target_project": "Проєкт",
     "btn_target_issue": "Окрема задача",
     "btn_target_jql": "JQL-запит",
+    "btn_target_filter": "Збережений фільтр",
+    "btn_select_all": "Обрати все",
+    "btn_select_none": "Зняти все",
+    "btn_done": "Готово",
+    "btn_events": "Що повідомляти",
     "watch_choose_type": "На що підписати цей чат?",
     "watch_prompt_project": "Надішли ключ проєкту, наприклад <code>FEST</code>.",
     "watch_prompt_issue": "Надішли ключ задачі, наприклад <code>FEST-123</code>.",
@@ -149,9 +154,15 @@ MESSAGES: Final[dict[str, str]] = {
     "watch_invalid_project": "Це не схоже на ключ проєкту. Приклад: <code>FEST</code>.",
     "watch_invalid_issue": "Це не схоже на ключ задачі. Приклад: <code>FEST-123</code>.",
     "watch_value_empty": "Порожнє значення. Спробуй ще раз або /cancel.",
-    "watch_choose_events": "Підписка на <code>{target}</code>.\nПро що повідомляти?",
+    "watch_choose_events": (
+        "Підписка на <code>{target}</code>.\n\nПознач, про що повідомляти, і натисни «Готово»."
+    ),
+    "watch_pick_filter": "Обери фільтр Jira:",
+    "watch_no_events": "Треба обрати хоча б одну подію.",
+    "watch_events_updated": "✅ Збережено: {summary}",
     "watch_created": (
-        "✅ Підписка створена: <code>{target}</code> ({preset}).\n\n"
+        "✅ Підписка створена: <code>{target}</code>\n"
+        "Повідомляти про: {summary}\n\n"
         "Список підписок — /watchlist, прибрати — /unwatch."
     ),
     "watch_state_lost": "Діалог перервався. Почни з /watch.",
@@ -198,6 +209,9 @@ MESSAGES: Final[dict[str, str]] = {
         "Свої зміни: {exclude_self}\n"
         "Групування: {batch}\n"
         "Стан: {enabled}"
+    ),
+    "settings_events_prompt": (
+        "Підписка <code>{target}</code>.\n\nПознач, про що повідомляти, і натисни «Готово»."
     ),
     "settings_fields_prompt": (
         "Надішли поля через кому, наприклад:\n<code>status, assignee, priority, Sprint</code>"

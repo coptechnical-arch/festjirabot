@@ -54,9 +54,10 @@ async def _registrar_client(
         if account is None:
             return None
         account_id = account.id
+        cloud_id = account.cloud_id
 
     provider = DbTokenProvider(account_id, session_factory, http, settings)
-    return JiraClient(http, settings, provider)
+    return JiraClient(http, settings, provider, cloud_id=cloud_id)
 
 
 # Registering for every visible project is the last resort; Jira sites can

@@ -1,5 +1,5 @@
 app = "festjirabot"
-primary_region = "waw"
+primary_region = "ams"
 
 [build]
   dockerfile = "Dockerfile"

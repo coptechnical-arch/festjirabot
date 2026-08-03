@@ -20,7 +20,13 @@ from app.db.repositories import subscriptions as subs_repo
 from app.jira.oauth import AtlassianProfile, TokenSet
 from app.telegram.bot import create_dispatcher, feed_update
 from app.telegram.handlers.watch import classify_target
-from app.telegram.keyboards import EventPresetCallback, TargetTypeCallback, UnwatchCallback
+from app.telegram.keyboards import (
+    EventBulkCallback,
+    EventToggleCallback,
+    TargetTypeCallback,
+    UnwatchCallback,
+    WatchFilterCallback,
+)
 from tests.conftest import requires_db
 from tests.telegram_utils import RecordingSession, callback_update, make_bot, message_update
 
@@ -88,6 +94,14 @@ async def _subscriptions(session_factory: Any) -> list[Subscription]:
         return list((await session.execute(select(Subscription))).scalars().all())
 
 
+def _done(update_id: int = 2) -> Any:
+    return callback_update(EventBulkCallback(action="done").pack(), update_id=update_id)
+
+
+def _toggle(key: str, update_id: int) -> Any:
+    return callback_update(EventToggleCallback(key=key).pack(), update_id=update_id)
+
+
 # --- argument parsing ------------------------------------------------
 
 
@@ -114,7 +128,7 @@ async def test_watch_requires_a_connection(bot_env: Any) -> None:
     assert "не підключений" in session.texts[0]
 
 
-async def test_watch_with_a_project_argument_offers_presets(
+async def test_watch_with_a_project_argument_offers_checkboxes(
     bot_env: Any, session_factory: Any
 ) -> None:
     dispatcher, bot, session, _redis = bot_env
@@ -124,24 +138,21 @@ async def test_watch_with_a_project_argument_offers_presets(
 
     assert "PROJ" in session.texts[0]
     labels = [b.text for row in session.calls[0].reply_markup.inline_keyboard for b in row]
-    assert labels == ["Тільки важливе", "Все", "Тільки коментарі"]
+    # Every option is offered, with the sensible defaults already ticked.
+    assert any(label.startswith("✅ Змінено статус") for label in labels)
+    assert any(label.startswith("☐ Змінено опис") for label in labels)
+    assert "Готово" in labels
     assert await _subscriptions(session_factory) == []
 
 
-async def test_choosing_a_preset_creates_the_subscription(
+async def test_accepting_the_defaults_creates_the_subscription(
     bot_env: Any, session_factory: Any
 ) -> None:
-    dispatcher, bot, session, _redis = bot_env
+    dispatcher, bot, session, redis = bot_env
     await _connect(session_factory)
     await feed_update(dispatcher, bot, message_update("/watch PROJ").model_dump(mode="json"))
 
-    await feed_update(
-        dispatcher,
-        bot,
-        callback_update(EventPresetCallback(name="important").pack(), update_id=2).model_dump(
-            mode="json"
-        ),
-    )
+    await feed_update(dispatcher, bot, _done().model_dump(mode="json"))
 
     subscriptions = await _subscriptions(session_factory)
     assert len(subscriptions) == 1
@@ -149,26 +160,81 @@ async def test_choosing_a_preset_creates_the_subscription(
     assert created.target_type == "project"
     assert created.target_value == "PROJ"
     assert "issue_updated" in created.events
-    # "Only what matters" narrows the changelog fields.
     assert created.field_allowlist is not None
     assert "status" in created.field_allowlist
+    # Noisy text fields stay off by default.
+    assert "description" not in created.field_allowlist
+    assert created.exclude_self is True
     assert "✅" in session.texts[-1]
+    # A new subscription may widen the webhook filter.
+    assert "sync_webhooks" in redis.jobs
 
 
-async def test_all_preset_leaves_the_field_filter_open(bot_env: Any, session_factory: Any) -> None:
+async def test_toggling_a_checkbox_changes_what_is_stored(
+    bot_env: Any, session_factory: Any
+) -> None:
+    dispatcher, bot, _session, _redis = bot_env
+    await _connect(session_factory)
+    await feed_update(dispatcher, bot, message_update("/watch PROJ").model_dump(mode="json"))
+
+    # Turn the default status notification off and description on.
+    await feed_update(dispatcher, bot, _toggle("status", 2).model_dump(mode="json"))
+    await feed_update(dispatcher, bot, _toggle("description", 3).model_dump(mode="json"))
+    await feed_update(dispatcher, bot, _done(4).model_dump(mode="json"))
+
+    created = (await _subscriptions(session_factory))[0]
+    assert created.field_allowlist is not None
+    assert "status" not in created.field_allowlist
+    assert "description" in created.field_allowlist
+
+
+async def test_include_my_own_changes_flips_exclude_self(
+    bot_env: Any, session_factory: Any
+) -> None:
+    dispatcher, bot, _session, _redis = bot_env
+    await _connect(session_factory)
+    await feed_update(dispatcher, bot, message_update("/watch PROJ").model_dump(mode="json"))
+
+    await feed_update(dispatcher, bot, _toggle("include_self", 2).model_dump(mode="json"))
+    await feed_update(dispatcher, bot, _done(3).model_dump(mode="json"))
+
+    assert (await _subscriptions(session_factory))[0].exclude_self is False
+
+
+async def test_deselecting_everything_is_refused(bot_env: Any, session_factory: Any) -> None:
+    dispatcher, bot, session, _redis = bot_env
+    await _connect(session_factory)
+    await feed_update(dispatcher, bot, message_update("/watch PROJ").model_dump(mode="json"))
+
+    await feed_update(
+        dispatcher,
+        bot,
+        callback_update(EventBulkCallback(action="none").pack(), update_id=2).model_dump(
+            mode="json"
+        ),
+    )
+    await feed_update(dispatcher, bot, _done(3).model_dump(mode="json"))
+
+    assert await _subscriptions(session_factory) == []
+    assert "хоча б одну" in session.calls[-1].text
+
+
+async def test_select_all_leaves_the_field_filter_open(bot_env: Any, session_factory: Any) -> None:
     dispatcher, bot, _session, _redis = bot_env
     await _connect(session_factory)
     await feed_update(dispatcher, bot, message_update("/watch PROJ-7").model_dump(mode="json"))
     await feed_update(
         dispatcher,
         bot,
-        callback_update(EventPresetCallback(name="all").pack(), update_id=2).model_dump(
+        callback_update(EventBulkCallback(action="all").pack(), update_id=2).model_dump(
             mode="json"
         ),
     )
+    await feed_update(dispatcher, bot, _done(3).model_dump(mode="json"))
 
     created = (await _subscriptions(session_factory))[0]
     assert created.target_type == "issue"
+    # "any other field" collapses the allowlist to "everything".
     assert created.field_allowlist is None
     assert "attachment" in created.events
 
@@ -195,10 +261,12 @@ async def test_interactive_flow_walks_through_the_states(
     await feed_update(
         dispatcher,
         bot,
-        callback_update(EventPresetCallback(name="comments").pack(), update_id=4).model_dump(
+        callback_update(EventBulkCallback(action="none").pack(), update_id=4).model_dump(
             mode="json"
         ),
     )
+    await feed_update(dispatcher, bot, _toggle("comment", 5).model_dump(mode="json"))
+    await feed_update(dispatcher, bot, _done(6).model_dump(mode="json"))
 
     created = (await _subscriptions(session_factory))[0]
     assert created.target_value == "FEST"
@@ -259,19 +327,18 @@ async def test_watching_the_same_target_twice_updates_it(
     dispatcher, bot, _session, _redis = bot_env
     await _connect(session_factory)
 
-    for update_id, preset in ((2, "important"), (4, "all")):
+    for base in (1, 4):
         await feed_update(
-            dispatcher,
-            bot,
-            message_update("/watch PROJ", update_id=update_id - 1).model_dump(mode="json"),
+            dispatcher, bot, message_update("/watch PROJ", update_id=base).model_dump(mode="json")
         )
         await feed_update(
             dispatcher,
             bot,
-            callback_update(
-                EventPresetCallback(name=preset).pack(), update_id=update_id
-            ).model_dump(mode="json"),
+            callback_update(EventBulkCallback(action="all").pack(), update_id=base + 1).model_dump(
+                mode="json"
+            ),
         )
+        await feed_update(dispatcher, bot, _done(base + 2).model_dump(mode="json"))
 
     subscriptions = await _subscriptions(session_factory)
     assert len(subscriptions) == 1
@@ -305,8 +372,7 @@ async def test_watchlist_describes_each_subscription(bot_env: Any, session_facto
 
     text = session.texts[0]
     assert "PROJ" in text
-    assert "issue_updated" in text
-    assert "status" in text
+    assert "Змінено статус" in text
 
 
 async def test_unwatch_removes_the_chosen_subscription(bot_env: Any, session_factory: Any) -> None:
@@ -389,3 +455,93 @@ async def test_disconnect_removes_subscriptions(bot_env: Any, session_factory: A
     )
 
     assert await _subscriptions(session_factory) == []
+
+
+# --- subscribing to a saved filter ------------------------------------
+
+
+@respx.mock
+async def test_filter_target_lists_saved_filters(
+    bot_env: Any, session_factory: Any, settings: Settings
+) -> None:
+    dispatcher, bot, session, _redis = bot_env
+    await _connect(session_factory)
+    respx.get(f"{settings.jira_api_base}/rest/api/3/filter/search").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "values": [
+                    {"id": "10001", "name": "Мої баги", "favourite": True},
+                    {"id": "10002", "name": "Спринт"},
+                ],
+                "startAt": 0,
+                "maxResults": 10,
+                "total": 2,
+                "isLast": True,
+            },
+        )
+    )
+
+    await feed_update(dispatcher, bot, message_update("/watch").model_dump(mode="json"))
+    await feed_update(
+        dispatcher,
+        bot,
+        callback_update(TargetTypeCallback(target_type="filter").pack(), update_id=2).model_dump(
+            mode="json"
+        ),
+    )
+
+    buttons = [b.text for row in session.calls[-1].reply_markup.inline_keyboard for b in row]
+    assert "⭐ Мої баги" in buttons
+    assert "Спринт" in buttons
+
+
+@respx.mock
+async def test_choosing_a_filter_stores_its_id_and_name(
+    bot_env: Any, session_factory: Any, settings: Settings
+) -> None:
+    """The id is stored, not the JQL, so filter edits are picked up."""
+    dispatcher, bot, session, _redis = bot_env
+    await _connect(session_factory)
+    respx.get(f"{settings.jira_api_base}/rest/api/3/filter/10001").mock(
+        return_value=httpx.Response(
+            200, json={"id": "10001", "name": "Мої баги", "jql": "type = Bug"}
+        )
+    )
+
+    await feed_update(
+        dispatcher,
+        bot,
+        callback_update(WatchFilterCallback(filter_id="10001").pack(), update_id=2).model_dump(
+            mode="json"
+        ),
+    )
+    await feed_update(dispatcher, bot, _done(3).model_dump(mode="json"))
+
+    created = (await _subscriptions(session_factory))[0]
+    assert created.target_type == "filter"
+    assert created.target_value == "10001"
+    assert created.label == "Мої баги"
+    assert "Мої баги" in session.texts[-1]
+
+
+@respx.mock
+async def test_watchlist_shows_the_filter_by_name(bot_env: Any, session_factory: Any) -> None:
+    dispatcher, bot, session, _redis = bot_env
+    chat_id = await _connect(session_factory)
+    async with session_scope(session_factory) as db:
+        await subs_repo.upsert(
+            db,
+            chat_id=chat_id,
+            target_type="filter",
+            target_value="10001",
+            label="Мої баги",
+            events=["issue_updated"],
+            field_allowlist=["status"],
+        )
+
+    await feed_update(dispatcher, bot, message_update("/watchlist").model_dump(mode="json"))
+
+    text = session.texts[0]
+    assert "Фільтр" in text
+    assert "Мої баги" in text

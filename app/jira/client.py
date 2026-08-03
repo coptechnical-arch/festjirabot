@@ -69,11 +69,14 @@ class JiraClient:
         http: httpx.AsyncClient,
         settings: Settings,
         tokens: TokenProvider,
+        cloud_id: str | None = None,
     ) -> None:
         self._http = http
         self._settings = settings
         self._tokens = tokens
-        self._base = settings.jira_api_base
+        # Which Jira site to talk to comes from the account that authorised,
+        # not from configuration; the setting is only a fallback pin.
+        self._base = settings.jira_api_base_for(cloud_id)
 
     # --- transport -----------------------------------------------------
 

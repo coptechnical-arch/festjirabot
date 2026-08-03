@@ -50,7 +50,9 @@ from app.telegram.sender import SendResult, SendStatus, TelegramSender
 log = get_logger(__name__)
 
 JQL_CACHE_TTL_SEC = 60
+FILTER_CACHE_TTL_SEC = 300
 _JQL_CACHE_PREFIX = "jqlmatch:"
+_FILTER_CACHE_PREFIX = "filterjql:"
 
 JOB_DELIVER_LATER = "deliver_later"
 JOB_FLUSH_BATCH = "flush_batch"
@@ -89,6 +91,8 @@ class _Target:
     quiet_start: int | None
     quiet_end: int | None
     timezone: str
+    cloud_id: str | None = None
+    site_url: str = ""
 
 
 @dataclass(slots=True)
@@ -308,9 +312,12 @@ async def _handle_target(
     client = _client_for(target, context)
 
     jql_match: bool | None = None
-    if target.subscription.target_type == "jql":
-        jql_match = await _matches_jql(
-            client, context.redis, target.subscription.target_value, parsed.issue_key
+    if target.subscription.target_type in ("jql", "filter"):
+        jql = await _subscription_jql(client, context.redis, target.subscription)
+        jql_match = (
+            await _matches_jql(client, context.redis, jql, parsed.issue_key)
+            if jql is not None
+            else None
         )
 
     decision: Decision = decide(
@@ -501,6 +508,8 @@ def _make_target(subscription: Subscription) -> _Target:
         quiet_start=chat.quiet_hours_start,
         quiet_end=chat.quiet_hours_end,
         timezone=chat.timezone,
+        cloud_id=chat.jira_account.cloud_id if chat.jira_account else None,
+        site_url=(chat.jira_account.site_url or "") if chat.jira_account else "",
     )
 
 
@@ -509,7 +518,7 @@ def _client_for(target: _Target, context: _Context) -> JiraClient:
     provider = DbTokenProvider(
         target.account_id, context.session_factory, context.http, context.settings
     )
-    return JiraClient(context.http, context.settings, provider)
+    return JiraClient(context.http, context.settings, provider, cloud_id=target.cloud_id)
 
 
 def _postponable(context: _Context) -> bool:
@@ -518,10 +527,9 @@ def _postponable(context: _Context) -> bool:
 
 
 async def _send(target: _Target, card: str, issue_key: str | None, context: _Context) -> SendResult:
+    site_url = target.site_url or context.settings.jira_site_url
     markup = (
-        open_issue_keyboard(f"{context.settings.jira_site_url}/browse/{issue_key}")
-        if issue_key
-        else None
+        open_issue_keyboard(f"{site_url}/browse/{issue_key}") if issue_key and site_url else None
     )
     return await context.sender.send_message(target.telegram_chat_id, card, reply_markup=markup)
 
@@ -604,6 +612,35 @@ async def _build_card(
         )
 
     return update_card(issue, parsed.changes, actor_name=actor_name, happened_at=happened_at)
+
+
+async def _subscription_jql(
+    client: JiraClient, redis: Redis, subscription: Subscription
+) -> str | None:
+    """The JQL a subscription boils down to.
+
+    A saved filter is resolved through Jira (and cached briefly), so editing
+    the filter changes what the subscription matches — which is the point of
+    subscribing to a filter rather than to a copy of its query.
+    """
+    if subscription.target_type != "filter":
+        return subscription.target_value
+
+    cache_key = f"{_FILTER_CACHE_PREFIX}{subscription.target_value}"
+    cached = await redis.get(cache_key)
+    if cached is not None:
+        return cached.decode() if isinstance(cached, bytes) else str(cached)
+
+    try:
+        saved = await client.get_filter(subscription.target_value)
+    except (JiraError, AccountRevokedError) as exc:
+        log.warning("filter_resolve_failed", error=str(exc))
+        return None
+    if not saved.jql:
+        return None
+
+    await redis.set(cache_key, saved.jql, ex=FILTER_CACHE_TTL_SEC)
+    return saved.jql
 
 
 async def _matches_jql(

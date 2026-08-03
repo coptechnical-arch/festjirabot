@@ -182,7 +182,7 @@ async def run_query(
         return
 
     subtitle = t("issues_page", page=page) if page > 1 else None
-    text = issue_list(result.issues, settings.jira_site_url, title=title, subtitle=subtitle)
+    text = issue_list(result.issues, context.site_url, title=title, subtitle=subtitle)
 
     markup = None
     if result.has_more and result.next_page_token:
