@@ -724,3 +724,54 @@ async def test_room_is_made_when_jiras_five_webhook_cap_would_be_hit(
     assert delete_route.calls[0].request is not None
     assert register_route.called
     assert json.loads(delete_route.calls[0].request.content)["webhookIds"] == [1, 2, 3]
+
+
+@respx.mock
+async def test_a_site_bigger_than_the_webhooks_is_reported_as_partial(
+    session_factory: Any, settings: Settings
+) -> None:
+    """125 projects is the ceiling; beyond it some events cannot arrive."""
+    await _connect_owner(session_factory)
+    async with session_scope(session_factory) as session:
+        chat = await chats_repo.upsert(
+            session, telegram_chat_id=101, chat_type="private", title=None
+        )
+        await subs_repo.upsert(
+            session,
+            chat_id=chat.id,
+            target_type="jql",
+            target_value="status = Done",
+            events=["issue_updated"],
+        )
+
+    # Three distinct pages: the site has more projects than the cap allows.
+    respx.get(f"{settings.jira_api_base}/rest/api/3/project/search").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "values": [
+                        {"key": f"P{index:03d}"} for index in range(page * 50, page * 50 + 50)
+                    ],
+                    "isLast": False,
+                },
+            )
+            for page in range(3)
+        ]
+    )
+    respx.post(f"{settings.jira_api_base}/rest/api/3/webhook").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "webhookRegistrationResult": [
+                    {"createdWebhookId": 300 + index} for index in range(5)
+                ]
+            },
+        )
+    )
+
+    async with httpx.AsyncClient() as http:
+        state = await ensure_registered(settings, session_factory, http)
+
+    assert state.reason == "registered_partial"
+    assert state.registered == 5

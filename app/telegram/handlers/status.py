@@ -163,6 +163,8 @@ def _webhook_state(
         return t("status_webhooks_expired")
 
     state = t("status_webhooks_ok", count=len(registrations), days=days_left)
+    if last_reason == "registered_partial":
+        state += "\n" + t("status_webhooks_partial")
     if remote is not None and remote != len(registrations):
         # Jira is the authority; a mismatch explains silence our table cannot.
         state += "\n" + t("status_webhooks_mismatch", remote=remote)

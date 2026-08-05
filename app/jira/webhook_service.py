@@ -281,7 +281,12 @@ async def ensure_registered(
         await remember_state(redis, state)
         return state
 
-    state = WebhookState(len(result.created), False, reason="registered")
+    # At the ceiling the site has more projects than the webhooks can hold,
+    # so subscriptions that watch "everything" miss the remainder.
+    complete = len(projects) < MAX_FALLBACK_PROJECTS
+    state = WebhookState(
+        len(result.created), False, reason="registered" if complete else "registered_partial"
+    )
     await remember_state(redis, state)
     return state
 
