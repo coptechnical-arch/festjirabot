@@ -260,7 +260,7 @@ def created_card(
     key = _key_link(issue.key, site_url)
     author = f" від <b>{esc(actor_name)}</b>" if actor_name else ""
     lines = [
-        f"{EVENT_TITLE_EMOJI['issue_created']} Нова халтурка {key}{author}",
+        f"{EVENT_TITLE_EMOJI['issue_created']} Нова задача {key}{author}",
         "",
         *issue_facts(issue, fields),
     ]
