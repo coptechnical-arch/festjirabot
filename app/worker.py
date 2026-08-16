@@ -168,9 +168,8 @@ async def startup(ctx: dict[str, Any]) -> None:
         sender=TelegramSender(bot),
     )
 
-    state = await ensure_registered(settings, session_factory, http, redis=ctx["redis"])
-    log.info("webhook_state", reason=state.reason, registered=state.registered)
-
+    # Telegram first: it is what makes the bot answer at all, and it must not
+    # depend on Jira or the database being reachable this second.
     await publish_commands(bot)
     await bot.set_webhook(
         settings.telegram_webhook_url,
@@ -178,6 +177,18 @@ async def startup(ctx: dict[str, Any]) -> None:
         allowed_updates=["message", "edited_message", "callback_query"],
         drop_pending_updates=False,
     )
+
+    try:
+        state = await ensure_registered(settings, session_factory, http, redis=ctx["redis"])
+        log.info("webhook_state", reason=state.reason, registered=state.registered)
+    except Exception as exc:
+        # Raising here would exit(1), Fly would restart, and the loop would
+        # repeat for as long as Postgres is unreachable — with the Telegram
+        # webhook never set. Retry as a job instead; the daily cron and
+        # /status are the other paths back to a registered state.
+        log.error("webhook_registration_deferred", error=f"{type(exc).__name__}: {exc}"[:200])
+        await enqueue_webhook_sync(ctx["redis"])
+
     log.info("worker_started", environment=settings.environment)
 
 
