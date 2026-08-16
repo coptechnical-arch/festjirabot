@@ -1,0 +1,18 @@
+# The build context is uploaded on every deploy, so it holds only what the
+# Dockerfile copies: pyproject.toml, README.md, alembic.ini, app/, migrations/.
+# Everything else — the 226 MB local virtualenv above all — stays out.
+#
+# Adding a COPY to the Dockerfile means adding an exception here too; an
+# allow-list is what keeps the context from growing back unnoticed.
+*
+
+!pyproject.toml
+!README.md
+!alembic.ini
+!app/
+!migrations/
+
+# Junk that can appear inside the included directories.
+**/__pycache__/
+**/*.py[cod]
+**/.DS_Store
