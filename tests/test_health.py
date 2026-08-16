@@ -126,3 +126,32 @@ async def test_a_stale_verdict_expires(settings: Settings, monkeypatch: Any) -> 
         await client.get("/health")
 
     assert factory.opened == 2
+
+
+async def test_liveness_stays_green_while_dependencies_are_down(settings: Settings) -> None:
+    """Routing follows this: an unroutable machine cannot even answer 503."""
+    app = create_app(settings)
+    app.state.session_factory = _session_factory(fail=True)
+    app.state.redis = _FakeRedis(fail=True)
+
+    async with _client_for(app) as client:
+        live = await client.get("/health/live")
+        ready = await client.get("/health")
+
+    assert live.status_code == 200
+    assert live.json() == {"status": "alive"}
+    # And the full picture is still available for whoever asks for it.
+    assert ready.status_code == 503
+    assert ready.json()["components"] == {"database": "down", "redis": "down"}
+
+
+async def test_liveness_does_not_touch_the_database(settings: Settings) -> None:
+    factory = _session_factory()
+    app = create_app(settings)
+    app.state.session_factory = factory
+    app.state.redis = _FakeRedis()
+
+    async with _client_for(app) as client:
+        await client.get("/health/live")
+
+    assert factory.opened == 0

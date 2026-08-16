@@ -26,12 +26,15 @@ primary_region = "ams"
   auto_start_machines = true
   min_machines_running = 1
 
+  # Routing follows liveness only: a machine that cannot reach Postgres must
+  # stay reachable, so Jira and Telegram get a 503 they retry on rather than a
+  # dead route. Readiness lives at /health for monitoring and for humans.
   [[http_service.checks]]
     grace_period = "10s"
     interval = "30s"
     method = "GET"
     timeout = "5s"
-    path = "/health"
+    path = "/health/live"
 
 [[vm]]
   size = "shared-cpu-1x"

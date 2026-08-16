@@ -88,8 +88,21 @@ async def _components(request: Request) -> dict[str, str]:
     return components
 
 
+@router.get("/health/live")
+async def liveness() -> dict[str, str]:
+    """Is the process up? Nothing else.
+
+    This is what the platform routes on. Reporting a broken dependency here
+    would take the machine out of rotation entirely, and then Jira and Telegram
+    could not even reach the endpoints that answer 503 and make them retry —
+    an outage in Postgres would look like the whole app vanished.
+    """
+    return {"status": "alive"}
+
+
 @router.get("/health")
 async def health(request: Request, response: Response) -> dict[str, Any]:
+    """Readiness: what actually works right now, for humans and monitoring."""
     components = await _components(request)
     healthy = all(state == "ok" for state in components.values())
     response.status_code = 200 if healthy else 503
