@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request, status
 
+from app.api.deps import resolve_queue
 from app.logging_setup import get_logger
 from app.queue import enqueue_telegram_update
 
@@ -28,7 +29,15 @@ async def telegram_webhook(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="forbidden")
 
     update = await request.json()
-    await enqueue_telegram_update(request.app.state.redis, update)
+    queue = await resolve_queue(request)
+    if queue is None:
+        # Telegram resends what it does not get a 2xx for.
+        log.error("telegram_update_not_queued", reason="queue_unavailable")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="queue unavailable"
+        )
+
+    await enqueue_telegram_update(queue, update)
     return {"ok": True}
 
 

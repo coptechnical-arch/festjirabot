@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -13,6 +14,7 @@ from app.db.base import session_scope
 from app.db.models import EventInbox
 from app.db.repositories import oauth_states as states_repo
 from app.main import create_app
+from app.pipeline.inbox import parse_event, store_event
 from tests.conftest import requires_db
 
 
@@ -181,17 +183,19 @@ async def test_jira_webhook_stores_and_enqueues(settings: Settings, session_fact
 
 
 @requires_db
-async def test_redelivered_webhook_is_not_queued_twice(
+async def test_a_redelivery_is_stored_once_and_targets_the_same_job(
     settings: Settings, session_factory: Any
 ) -> None:
+    """Jira resends freely; the job id is what keeps processing single."""
     app, redis = _app(settings, session_factory)
     async with _client(app) as client:
         first = await client.post("/webhooks/jira/jira-secret", json=_jira_payload())
         second = await client.post("/webhooks/jira/jira-secret", json=_jira_payload())
 
     assert first.status_code == second.status_code == 200
-    assert second.json()["duplicate"] is True
-    assert len(redis.jobs) == 1
+    assert second.json()["requeued"] is True
+    # Same job id both times, so arq runs it once whatever Jira does.
+    assert {job[2]["_job_id"] for job in redis.jobs} == {"event:1"}
 
     async with session_scope(session_factory) as session:
         stored = (await session.execute(select(EventInbox))).scalars().all()
@@ -214,3 +218,150 @@ async def test_non_object_payload_is_rejected(settings: Settings) -> None:
     async with _client(app) as client:
         response = await client.post("/webhooks/jira/jira-secret", json=["nope"])
     assert response.status_code == 400
+
+
+# --- a queue that is not up yet ---------------------------------------
+
+
+async def test_connect_queue_returns_none_instead_of_raising(
+    settings: Settings, monkeypatch: Any
+) -> None:
+    """The API must bind its port even when Redis is still waking up."""
+    from app import queue as queue_module
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise ConnectionError("refused")
+
+    monkeypatch.setattr(queue_module, "create_pool", refuse)
+    assert await queue_module.connect_queue(settings) is None
+
+
+async def test_connect_queue_gives_up_on_a_hanging_redis(
+    settings: Settings, monkeypatch: Any
+) -> None:
+    from app import queue as queue_module
+
+    async def hang(*_args: Any, **_kwargs: Any) -> Any:
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(queue_module, "create_pool", hang)
+    monkeypatch.setattr(queue_module, "CONNECT_TIMEOUT_SEC", 0.05)
+    assert await queue_module.connect_queue(settings) is None
+
+
+@requires_db
+async def test_a_jira_event_that_cannot_be_queued_is_not_acknowledged(
+    settings: Settings, session_factory: Any, monkeypatch: Any
+) -> None:
+    """A 2xx would tell Jira it was delivered and the event would be lost."""
+    from app.api import deps
+
+    async def no_queue(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(deps, "connect_queue", no_queue)
+
+    app = create_app(settings)
+    app.state.redis = None
+    app.state.session_factory = session_factory
+
+    async with _client(app) as client:
+        response = await client.post("/webhooks/jira/jira-secret", json=_jira_payload())
+
+    assert response.status_code == 503
+    async with session_scope(session_factory) as session:
+        stored = (await session.execute(select(EventInbox))).scalars().all()
+    assert len(stored) == 1
+    assert stored[0].status == "pending"
+
+
+@requires_db
+async def test_jiras_retry_queues_an_event_the_first_attempt_never_did(
+    settings: Settings, session_factory: Any
+) -> None:
+    """Deduplication must not swallow the retry that fixes a lost event."""
+    async with session_scope(session_factory) as session:
+        payload = _jira_payload()
+        await store_event(session, payload, parse_event(payload))
+
+    app, redis = _app(settings, session_factory)
+    async with _client(app) as client:
+        response = await client.post("/webhooks/jira/jira-secret", json=_jira_payload())
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "requeued": True}
+    assert [job[0] for job in redis.jobs] == ["process_event"]
+
+
+@requires_db
+async def test_a_redelivery_of_a_finished_event_is_only_acknowledged(
+    settings: Settings, session_factory: Any
+) -> None:
+    async with session_scope(session_factory) as session:
+        payload = _jira_payload()
+        event_id = await store_event(session, payload, parse_event(payload))
+        assert event_id is not None
+        event = await session.get(EventInbox, event_id)
+        assert event is not None
+        event.status = "done"
+
+    app, redis = _app(settings, session_factory)
+    async with _client(app) as client:
+        response = await client.post("/webhooks/jira/jira-secret", json=_jira_payload())
+
+    assert response.json() == {"ok": True, "duplicate": True}
+    assert redis.jobs == []
+
+
+async def test_a_telegram_update_that_cannot_be_queued_is_not_acknowledged(
+    settings: Settings, monkeypatch: Any
+) -> None:
+    from app.api import deps
+
+    async def no_queue(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(deps, "connect_queue", no_queue)
+
+    app = create_app(settings)
+    app.state.redis = None
+    app.state.session_factory = _null_session_factory()
+
+    async with _client(app) as client:
+        response = await client.post(
+            "/telegram/webhook",
+            json={"update_id": 1},
+            headers={"X-Telegram-Bot-Api-Secret-Token": "tg-secret"},
+        )
+
+    assert response.status_code == 503
+
+
+async def test_the_queue_is_picked_up_after_a_late_reconnect(
+    settings: Settings, monkeypatch: Any
+) -> None:
+    """Startup may have run before Redis was ready."""
+    from app.api import deps
+
+    late = FakeArqRedis()
+
+    async def connect(*_args: Any, **_kwargs: Any) -> Any:
+        return late
+
+    monkeypatch.setattr(deps, "connect_queue", connect)
+
+    app = create_app(settings)
+    app.state.redis = None
+    app.state.session_factory = _null_session_factory()
+
+    async with _client(app) as client:
+        response = await client.post(
+            "/telegram/webhook",
+            json={"update_id": 7},
+            headers={"X-Telegram-Bot-Api-Secret-Token": "tg-secret"},
+        )
+
+    assert response.status_code == 200
+    assert [job[0] for job in late.jobs] == ["process_telegram_update"]
+    # And it is remembered rather than reconnected on every request.
+    assert app.state.redis is late

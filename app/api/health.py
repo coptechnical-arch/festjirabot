@@ -24,7 +24,9 @@ async def _check_db(request: Request) -> bool:
 
 
 async def _check_redis(request: Request) -> bool:
-    pool = request.app.state.redis
+    pool = getattr(request.app.state, "redis", None)
+    if pool is None:
+        raise RuntimeError("queue not connected")
     await pool.ping()
     return True
 

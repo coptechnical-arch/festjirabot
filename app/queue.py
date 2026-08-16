@@ -5,14 +5,21 @@ The API process only ever enqueues; every job body lives in the worker.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any, Protocol
 
-from arq import ArqRedis
+from arq import ArqRedis, create_pool
+from arq.connections import RedisSettings
 
+from app.config import Settings
 from app.logging_setup import get_logger
 
 log = get_logger(__name__)
+
+# Long enough for a cold managed Redis, short enough that the API still binds
+# its port quickly — see connect_queue.
+CONNECT_TIMEOUT_SEC = 5.0
 
 JOB_TELEGRAM_UPDATE = "process_telegram_update"
 JOB_COMPLETE_OAUTH = "complete_oauth"
@@ -76,3 +83,20 @@ async def enqueue_webhook_sync(redis: JobEnqueuer) -> None:
 def _bucket(seconds: int) -> int:
     """Coarse time bucket used to keep repeatable job ids unique."""
     return int(time.time() // seconds)
+
+
+async def connect_queue(settings: Settings) -> ArqRedis | None:
+    """Open the job queue, or return None if it is not reachable right now.
+
+    Returning None rather than raising is what lets the API bind its port
+    while Redis is still waking up: an API that never listens cannot even
+    answer a health check, and fly-proxy reports the machine as unreachable.
+    """
+    try:
+        return await asyncio.wait_for(
+            create_pool(RedisSettings.from_dsn(settings.redis_url)),
+            timeout=CONNECT_TIMEOUT_SEC,
+        )
+    except Exception as exc:
+        log.error("queue_unavailable", error=f"{type(exc).__name__}: {exc}"[:200])
+        return None

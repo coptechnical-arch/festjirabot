@@ -174,6 +174,23 @@ async def store_event(
     return int(event_id) if event_id is not None else None
 
 
+async def unprocessed_event_id(session: AsyncSession, dedup_key: str) -> int | None:
+    """Id of a stored event nobody has processed yet, if there is one.
+
+    A redelivery is normally just acknowledged, but if the first delivery was
+    stored and then failed to reach the queue, dropping the retry would lose
+    the event for good — dedup would keep swallowing every attempt.
+    """
+    result = await session.execute(
+        select(EventInbox.id).where(
+            EventInbox.dedup_key == dedup_key,
+            EventInbox.status == "pending",
+        )
+    )
+    event_id = result.scalar_one_or_none()
+    return int(event_id) if event_id is not None else None
+
+
 async def get_event(session: AsyncSession, event_id: int) -> EventInbox | None:
     result = await session.execute(select(EventInbox).where(EventInbox.id == event_id))
     return result.scalar_one_or_none()

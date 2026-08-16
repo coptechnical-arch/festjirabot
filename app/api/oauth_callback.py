@@ -11,6 +11,7 @@ import html
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
+from app.api.deps import resolve_queue
 from app.db.base import session_scope
 from app.db.repositories import oauth_states as states_repo
 from app.i18n import t
@@ -38,7 +39,12 @@ async def oauth_callback(
     if pending is None:
         return _page(ok=False, status_code=400)
 
-    await enqueue_complete_oauth(request.app.state.redis, state=state, code=code)
+    queue = await resolve_queue(request)
+    if queue is None:
+        log.error("oauth_not_queued", reason="queue_unavailable")
+        return _page(ok=False, status_code=503)
+
+    await enqueue_complete_oauth(queue, state=state, code=code)
     return _page(ok=True)
 
 

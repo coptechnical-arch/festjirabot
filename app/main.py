@@ -11,14 +11,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from arq import create_pool
-from arq.connections import RedisSettings
 from fastapi import FastAPI
 
 from app.api import health, jira_webhook, oauth_callback, telegram_webhook
 from app.config import Settings, get_settings
 from app.db.base import create_engine, create_session_factory
 from app.logging_setup import configure_logging, get_logger
+from app.queue import connect_queue
 
 log = get_logger(__name__)
 
@@ -42,12 +41,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     engine = create_engine(settings)
     app.state.engine = engine
     app.state.session_factory = create_session_factory(engine)
-    app.state.redis = await create_pool(RedisSettings.from_dsn(settings.redis_url))
-    log.info("api_started", environment=settings.environment)
+    # A queue that is not up yet must not stop uvicorn from listening; the
+    # endpoints reconnect on demand and answer 503 until it is back.
+    app.state.redis = await connect_queue(settings)
+    log.info("api_started", environment=settings.environment, queue=app.state.redis is not None)
     try:
         yield
     finally:
-        await app.state.redis.aclose()
+        if app.state.redis is not None:
+            await app.state.redis.aclose()
         await engine.dispose()
         log.info("api_stopped")
 
