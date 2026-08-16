@@ -11,10 +11,12 @@ from typing import Any, ClassVar
 
 from arq import cron
 from arq.connections import RedisSettings
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import Settings, get_settings
 from app.db.base import create_engine, create_session_factory
 from app.http import create_http_client
+from app.i18n import t
 from app.jira.oauth_service import complete_connect
 from app.jira.webhook_service import ensure_registered, renew
 from app.logging_setup import configure_logging, get_logger
@@ -35,9 +37,51 @@ async def ping(ctx: dict[str, Any]) -> str:
     return "pong"
 
 
+# Anything that means "a dependency is not reachable" rather than "this code
+# is wrong": asyncpg raises a bare TimeoutError, SQLAlchemy wraps the rest.
+INFRASTRUCTURE_ERRORS = (SQLAlchemyError, TimeoutError, OSError)
+
+
 async def process_telegram_update(ctx: dict[str, Any], update: dict[str, Any]) -> None:
-    """Run one Telegram update through the aiogram dispatcher."""
-    await feed_update(ctx["dispatcher"], ctx["bot"], update)
+    """Run one Telegram update through the aiogram dispatcher.
+
+    When a dependency is down the job is retried, but the person who typed the
+    command hears nothing — so the final attempt says so in the chat instead of
+    leaving them looking at silence.
+    """
+    try:
+        await feed_update(ctx["dispatcher"], ctx["bot"], update)
+    except INFRASTRUCTURE_ERRORS as exc:
+        attempt = int(ctx.get("job_try", 1))
+        last_attempt = attempt >= int(ctx.get("max_tries", 1))
+        chat_id = chat_id_of(update)
+        log.warning(
+            "update_failed",
+            error=type(exc).__name__,
+            attempt=attempt,
+            chat_id=chat_id,
+        )
+        if last_attempt and chat_id is not None:
+            await ctx["sender"].send_message(chat_id, t("service_unavailable"))
+        raise
+
+
+def chat_id_of(update: dict[str, Any]) -> int | None:
+    """Where to answer, for a message or a button press."""
+    for key in ("message", "edited_message"):
+        source = update.get(key)
+        if isinstance(source, dict):
+            chat = source.get("chat")
+            if isinstance(chat, dict) and isinstance(chat.get("id"), int):
+                return int(chat["id"])
+    callback = update.get("callback_query")
+    if isinstance(callback, dict):
+        message = callback.get("message")
+        if isinstance(message, dict):
+            chat = message.get("chat")
+            if isinstance(chat, dict) and isinstance(chat.get("id"), int):
+                return int(chat["id"])
+    return None
 
 
 async def complete_oauth(ctx: dict[str, Any], state: str, code: str) -> str:

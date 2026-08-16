@@ -71,3 +71,97 @@ async def test_telegram_is_wired_before_jira_is_consulted(
     names = worker_env.method_names()
     assert names.index("SetWebhook") < len(names)
     assert ctx["redis"].jobs == []
+
+
+# --- an update that cannot reach the database -------------------------
+
+
+class FakeSender:
+    def __init__(self) -> None:
+        self.sent: list[tuple[int, str]] = []
+
+    async def send_message(self, chat_id: int, text: str, **_: Any) -> None:
+        self.sent.append((chat_id, text))
+
+
+def _update(chat_id: int = 100) -> dict[str, Any]:
+    return {
+        "update_id": 1,
+        "message": {"message_id": 5, "chat": {"id": chat_id}, "text": "/status"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("update", "expected"),
+    [
+        ({"message": {"chat": {"id": 42}}}, 42),
+        ({"edited_message": {"chat": {"id": 43}}}, 43),
+        ({"callback_query": {"message": {"chat": {"id": 44}}}}, 44),
+        ({"callback_query": {"id": "no message"}}, None),
+        ({}, None),
+    ],
+)
+def test_where_to_answer_is_found_in_any_update_shape(
+    update: dict[str, Any], expected: int | None
+) -> None:
+    assert worker.chat_id_of(update) == expected
+
+
+async def test_the_last_failed_attempt_tells_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retries are invisible; silence looks like a broken bot."""
+
+    async def unreachable(*_args: Any, **_kwargs: Any) -> None:
+        raise TimeoutError
+
+    monkeypatch.setattr(worker, "feed_update", unreachable)
+    sender = FakeSender()
+    ctx: dict[str, Any] = {
+        "dispatcher": None,
+        "bot": None,
+        "sender": sender,
+        "job_try": 4,
+        "max_tries": 4,
+    }
+
+    with pytest.raises(TimeoutError):
+        await worker.process_telegram_update(ctx, _update())
+
+    assert sender.sent == [(100, worker.t("service_unavailable"))]
+
+
+async def test_earlier_attempts_stay_quiet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A retry may still succeed, so there is nothing to apologise for yet."""
+
+    async def unreachable(*_args: Any, **_kwargs: Any) -> None:
+        raise TimeoutError
+
+    monkeypatch.setattr(worker, "feed_update", unreachable)
+    sender = FakeSender()
+    ctx: dict[str, Any] = {
+        "dispatcher": None,
+        "bot": None,
+        "sender": sender,
+        "job_try": 1,
+        "max_tries": 4,
+    }
+
+    with pytest.raises(TimeoutError):
+        await worker.process_telegram_update(ctx, _update())
+
+    assert sender.sent == []
+
+
+async def test_a_bug_in_a_handler_is_not_reported_as_an_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def broken(*_args: Any, **_kwargs: Any) -> None:
+        raise ValueError("handler bug")
+
+    monkeypatch.setattr(worker, "feed_update", broken)
+    sender = FakeSender()
+    ctx: dict[str, Any] = {"dispatcher": None, "bot": None, "sender": sender, "job_try": 4}
+
+    with pytest.raises(ValueError, match="handler bug"):
+        await worker.process_telegram_update(ctx, _update())
+
+    assert sender.sent == []
