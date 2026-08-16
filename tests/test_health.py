@@ -20,12 +20,15 @@ class _FakeSession:
 
 def _session_factory(fail: bool = False) -> Any:
     @asynccontextmanager
-    async def factory_cm() -> Any:
+    async def factory_cm(factory: Any) -> Any:
+        factory.opened += 1
         yield _FakeSession(fail)
 
     class _Factory:
+        opened = 0
+
         def __call__(self) -> Any:
-            return factory_cm()
+            return factory_cm(self)
 
     return _Factory()
 
@@ -38,6 +41,11 @@ class _FakeRedis:
         if self._fail:
             raise RuntimeError("redis down")
         return True
+
+
+def _client_for(app: Any) -> httpx.AsyncClient:
+    """A client bound to an app the test assembled itself."""
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
 def _client(settings: Settings, *, db_fail: bool = False, redis_fail: bool = False) -> Any:
@@ -70,3 +78,51 @@ async def test_health_reports_degraded_when_db_is_down(settings: Settings) -> No
         response = await client.get("/health")
     assert response.status_code == 503
     assert response.json()["components"]["database"] == "down"
+
+
+async def test_repeated_probes_do_not_repeat_the_work(settings: Settings) -> None:
+    """An unhealthy machine is probed constantly; each probe must not connect."""
+    factory = _session_factory()
+    app = create_app(settings)
+    app.state.session_factory = factory
+    app.state.redis = _FakeRedis()
+
+    async with _client_for(app) as client:
+        for _ in range(20):
+            assert (await client.get("/health")).status_code == 200
+
+    assert factory.opened == 1
+
+
+async def test_a_failing_check_is_logged_once_not_once_per_probe(
+    settings: Settings, caplog: Any
+) -> None:
+    import logging
+
+    app = create_app(settings)
+    app.state.session_factory = _session_factory(fail=True)
+    app.state.redis = _FakeRedis()
+
+    with caplog.at_level(logging.WARNING):
+        async with _client_for(app) as client:
+            for _ in range(5):
+                assert (await client.get("/health")).status_code == 503
+
+    failures = [record for record in caplog.records if "health_check_failed" in record.getMessage()]
+    assert len(failures) <= 1
+
+
+async def test_a_stale_verdict_expires(settings: Settings, monkeypatch: Any) -> None:
+    from app.api import health as health_module
+
+    monkeypatch.setattr(health_module, "CACHE_TTL_SEC", 0.0)
+    factory = _session_factory()
+    app = create_app(settings)
+    app.state.session_factory = factory
+    app.state.redis = _FakeRedis()
+
+    async with _client_for(app) as client:
+        await client.get("/health")
+        await client.get("/health")
+
+    assert factory.opened == 2
