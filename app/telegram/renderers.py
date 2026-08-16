@@ -252,7 +252,7 @@ def created_card(
     site_url: str = "",
     fields: Sequence[str] | None = None,
 ) -> str:
-    """`🟢 Нова халтурка LOKAL-3927 від zzhenka@gmail.com`.
+    """`🟢 Нова задача LOKAL-3927 від zzhenka@gmail.com`.
 
     A creation leads with the event rather than the person: the interesting
     part is that something new appeared, not who typed it.

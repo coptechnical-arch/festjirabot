@@ -116,7 +116,7 @@ def test_a_new_issue_leads_with_the_event_then_lists_the_facts() -> None:
     lines = card.split("\n")
 
     assert lines[0] == (
-        f'🟢 Нова халтурка <a href="{SITE}/browse/LOKAL-3927">LOKAL-3927</a> '
+        f'🟢 Нова задача <a href="{SITE}/browse/LOKAL-3927">LOKAL-3927</a> '
         "від <b>zzhenka@gmail.com</b>"
     )
     assert "<b>Назва:</b> Подарунок за буфони" in lines
