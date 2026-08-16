@@ -52,7 +52,10 @@ async def run_migrations_online() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=NullPool,
-        connect_args={"statement_cache_size": 0, "server_settings": {"jit": "off"}},
+        # Migrations may have to run through the pooler when the direct port is
+        # closed, so they carry the same constraints as the app: no prepared
+        # statements, and no startup parameters pgbouncer would reject.
+        connect_args={"statement_cache_size": 0},
     )
     async with connectable.connect() as connection:
         await connection.run_sync(_do_run_migrations)

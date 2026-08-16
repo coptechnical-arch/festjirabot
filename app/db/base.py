@@ -53,7 +53,10 @@ def create_engine(settings: Settings) -> AsyncEngine:
         connect_args={
             "statement_cache_size": 0,
             "prepared_statement_cache_size": 0,
-            "server_settings": {"jit": "off"},
+            # No `server_settings` here: those become startup parameters, and
+            # pgbouncer in transaction mode refuses any it does not know
+            # ("unsupported startup parameter: jit"), so the connection never
+            # opens at all.
             "timeout": 10,
         },
     )

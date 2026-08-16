@@ -53,3 +53,29 @@ def test_percent_signs_are_escaped_for_alembic() -> None:
     parser.add_section("alembic")
     parser.set("alembic", "sqlalchemy.url", escaped)
     assert parser.get("alembic", "sqlalchemy.url") == normalize_dsn(dsn)
+
+
+def test_the_engine_sends_no_startup_parameters() -> None:
+    """pgbouncer rejects startup parameters it does not recognise.
+
+    In transaction mode an unknown one ("unsupported startup parameter: jit")
+    fails the connection outright, so the whole app is down — which is exactly
+    what happened when the direct Postgres port closed and everything moved to
+    the pooler. Same constraint applies to the migration engine.
+    """
+    import ast
+    from pathlib import Path
+
+    # SQLAlchemy keeps `connect_args` in a closure rather than on the engine,
+    # so asserting against a built engine silently passes either way: read the
+    # keyword out of the source of both call sites instead.
+    for path in ("app/db/base.py", "migrations/env.py"):
+        tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+        keys = [
+            key.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Dict)
+            for key in node.keys
+            if isinstance(key, ast.Constant)
+        ]
+        assert "server_settings" not in keys, path
