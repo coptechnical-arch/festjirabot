@@ -62,25 +62,51 @@ async def process_telegram_update(ctx: dict[str, Any], update: dict[str, Any]) -
             chat_id=chat_id,
         )
         if last_attempt and chat_id is not None:
-            await ctx["sender"].send_message(chat_id, t("service_unavailable"))
+            await ctx["sender"].send_message(
+                chat_id,
+                t("service_unavailable"),
+                # The person is looking at a forum topic, not at the group.
+                message_thread_id=thread_id_of(update),
+            )
         raise
 
 
 def chat_id_of(update: dict[str, Any]) -> int | None:
     """Where to answer, for a message or a button press."""
+    message = _message_of(update)
+    if message is None:
+        return None
+    chat = message.get("chat")
+    if isinstance(chat, dict) and isinstance(chat.get("id"), int):
+        return int(chat["id"])
+    return None
+
+
+def thread_id_of(update: dict[str, Any]) -> int:
+    """Which forum topic to answer in; 0 for none.
+
+    Read off the raw update because the dispatcher never got far enough to
+    parse it. `is_topic_message` is the deciding field: Telegram also fills
+    `message_thread_id` for ordinary replies in a supergroup.
+    """
+    message = _message_of(update)
+    if message is None or not message.get("is_topic_message"):
+        return 0
+    thread = message.get("message_thread_id")
+    return int(thread) if isinstance(thread, int) else 0
+
+
+def _message_of(update: dict[str, Any]) -> dict[str, Any] | None:
+    """The message an update is about, whatever shape it arrived in."""
     for key in ("message", "edited_message"):
         source = update.get(key)
         if isinstance(source, dict):
-            chat = source.get("chat")
-            if isinstance(chat, dict) and isinstance(chat.get("id"), int):
-                return int(chat["id"])
+            return source
     callback = update.get("callback_query")
     if isinstance(callback, dict):
         message = callback.get("message")
         if isinstance(message, dict):
-            chat = message.get("chat")
-            if isinstance(chat, dict) and isinstance(chat.get("id"), int):
-                return int(chat["id"])
+            return message
     return None
 
 

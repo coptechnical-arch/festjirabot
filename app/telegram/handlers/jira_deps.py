@@ -14,7 +14,7 @@ from app.db.repositories import chats as chats_repo
 from app.i18n import t
 from app.jira.client import JiraClient
 from app.jira.tokens import DbTokenProvider
-from app.telegram.handlers.deps import chat_payload
+from app.telegram.handlers.deps import chat_payload, thread_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,6 +22,7 @@ class ChatContext:
     """A connected chat plus a client bound to its Jira identity."""
 
     chat_id: int
+    message_thread_id: int
     account_id: int
     atlassian_account_id: str
     client: JiraClient
@@ -55,6 +56,7 @@ async def resolve_context(
     provider = DbTokenProvider(account_id, session_factory, http, settings)
     return ChatContext(
         chat_id=message.chat.id,
+        message_thread_id=thread_id(message),
         account_id=account_id,
         atlassian_account_id=atlassian_account_id,
         client=JiraClient(http, settings, provider, cloud_id=cloud_id),
@@ -67,10 +69,12 @@ async def context_for_chat(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
     http: httpx.AsyncClient,
+    *,
+    message_thread_id: int = 0,
 ) -> ChatContext | None:
     """Same as `resolve_context` but without a Message to reply to."""
     async with session_scope(session_factory) as session:
-        chat = await chats_repo.get_by_telegram_id(session, telegram_chat_id)
+        chat = await chats_repo.get_by_telegram_id(session, telegram_chat_id, message_thread_id)
         if chat is None or chat.jira_account is None or not chat.jira_account.is_active:
             return None
         account_id = chat.jira_account.id
@@ -81,6 +85,7 @@ async def context_for_chat(
     provider = DbTokenProvider(account_id, session_factory, http, settings)
     return ChatContext(
         chat_id=telegram_chat_id,
+        message_thread_id=message_thread_id,
         account_id=account_id,
         atlassian_account_id=atlassian_account_id,
         client=JiraClient(http, settings, provider, cloud_id=cloud_id),

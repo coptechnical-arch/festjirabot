@@ -128,7 +128,9 @@ async def run_report(
         total=len(issues),
         group_by_status=True,
     )
-    await sender.send_message(snapshot.telegram_chat_id, text)
+    await sender.send_message(
+        snapshot.telegram_chat_id, text, message_thread_id=snapshot.message_thread_id
+    )
     await _mark_ran(report_id, session_factory, reschedule=reschedule)
     log.info("report_sent", report_id=report_id, issues=len(issues))
     return ReportRun(report_id, "sent" if issues else "empty", issues=len(issues))
@@ -146,6 +148,7 @@ class _Snapshot:
     timezone: str
     cadence: str
     telegram_chat_id: int
+    message_thread_id: int
     account_id: int | None
     cloud_id: str | None
     site_url: str
@@ -161,6 +164,7 @@ class _Snapshot:
             timezone=report.timezone,
             cadence=describe(report.frequency, report.day_of_week, report.day_of_month),
             telegram_chat_id=report.chat.telegram_chat_id,
+            message_thread_id=report.chat.message_thread_id,
             account_id=report.chat.jira_account_id,
             cloud_id=report.chat.jira_account.cloud_id if report.chat.jira_account else None,
             site_url=(report.chat.jira_account.site_url or "") if report.chat.jira_account else "",
@@ -211,7 +215,9 @@ async def _fail(
     message = t("report_failed", name=snapshot.name, reason=reason)
     if disabled:
         message += "\n\n" + t("report_disabled_after_failures")
-    await sender.send_message(snapshot.telegram_chat_id, message)
+    await sender.send_message(
+        snapshot.telegram_chat_id, message, message_thread_id=snapshot.message_thread_id
+    )
 
     log.warning("report_failed", report_id=report_id, disabled=disabled)
     return ReportRun(report_id, "disabled" if disabled else "failed", error=reason)

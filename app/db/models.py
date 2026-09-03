@@ -85,10 +85,17 @@ class JiraAccount(Base):
 
 
 class Chat(Base):
-    """A Telegram chat bound to exactly one Jira identity.
+    """A Telegram conversation bound to exactly one Jira identity.
 
     In a group the bot acts as whoever ran /connect — every member sees what
     that account can see, which is why /connect warns explicitly there.
+
+    A forum topic is its own row: `(telegram_chat_id, message_thread_id)` is
+    the identity, so one supergroup can hold several independent connections,
+    subscription sets and settings. `message_thread_id = 0` means "no topic" —
+    a private chat, an ordinary group, or the forum's General topic. A
+    sentinel rather than NULL because Postgres treats NULLs as distinct, which
+    would let the same chat be created twice.
     """
 
     __tablename__ = "chats"
@@ -102,10 +109,16 @@ class Chat(Base):
             "quiet_hours_end IS NULL OR (quiet_hours_end BETWEEN 0 AND 23)",
             name="ck_chats_quiet_end",
         ),
+        UniqueConstraint("telegram_chat_id", "message_thread_id", name="uq_chats_chat_thread"),
+        Index("ix_chats_telegram_chat_id", "telegram_chat_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    telegram_chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True)
+    telegram_chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Forum topic this row belongs to; 0 = the chat itself (no topic).
+    message_thread_id: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default="0", default=0
+    )
     chat_type: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[str | None] = mapped_column(Text)
     jira_account_id: Mapped[int | None] = mapped_column(
@@ -132,6 +145,11 @@ class Chat(Base):
     def is_group(self) -> bool:
         return self.chat_type in ("group", "supergroup")
 
+    @property
+    def is_topic(self) -> bool:
+        """Is this row a forum topic rather than the chat as a whole?"""
+        return self.message_thread_id != 0
+
 
 class OAuthState(Base):
     """Short-lived CSRF state for an in-flight /connect.
@@ -150,6 +168,11 @@ class OAuthState(Base):
     state: Mapped[str] = mapped_column(String(128), primary_key=True)
     code_verifier: Mapped[str | None] = mapped_column(Text)
     telegram_chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # The forum topic /connect was run in, so the account lands on that row and
+    # the confirmation is posted where the person is looking.
+    telegram_message_thread_id: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default="0", default=0
+    )
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 

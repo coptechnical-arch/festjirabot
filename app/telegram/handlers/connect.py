@@ -19,7 +19,7 @@ from app.db.repositories import oauth_states as states_repo
 from app.i18n import t
 from app.jira.oauth import build_authorize_url, generate_state
 from app.logging_setup import get_logger
-from app.telegram.handlers.deps import account_label, chat_payload
+from app.telegram.handlers.deps import account_label, chat_payload, thread_id
 from app.telegram.keyboards import ConnectCallback, authorize_keyboard, connect_confirm_keyboard
 
 log = get_logger(__name__)
@@ -48,8 +48,11 @@ def build() -> Router:
             return
 
         if is_group:
+            warning = t("connect_group_warning")
+            if thread_id(message):
+                warning += t("connect_topic_note")
             await message.answer(
-                t("connect_group_warning"),
+                warning,
                 reply_markup=connect_confirm_keyboard(message.from_user.id),
             )
             return
@@ -92,16 +95,20 @@ async def _send_authorize_link(
 ) -> None:
     """Persist a single-use state and hand the user the consent URL."""
     state = generate_state()
+    topic = thread_id(message)
     async with session_scope(session_factory) as session:
         await states_repo.create(
             session,
             state=state,
             telegram_chat_id=message.chat.id,
+            # The connection belongs to the topic it was started from, and so
+            # does the confirmation that comes back through the worker.
+            telegram_message_thread_id=topic,
             telegram_user_id=telegram_user_id,
             ttl_sec=settings.oauth_state_ttl_sec,
         )
 
-    log.info("oauth_started", chat_id=message.chat.id)
+    log.info("oauth_started", chat_id=message.chat.id, message_thread_id=topic)
     await message.answer(
         t("connect_intro", ttl_min=settings.oauth_state_ttl_sec // 60),
         reply_markup=authorize_keyboard(build_authorize_url(settings, state)),

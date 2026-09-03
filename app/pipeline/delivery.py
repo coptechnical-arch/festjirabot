@@ -86,6 +86,7 @@ class _Target:
     subscription_id: int
     chat_db_id: int
     telegram_chat_id: int
+    message_thread_id: int
     account_id: int | None
     atlassian_account_id: str | None
     subscription: Subscription
@@ -456,7 +457,11 @@ async def _execute(
             status=deliveries_repo.STATUS_FAILED,
             error="account_revoked",
         )
-        await context.sender.send_message(target.telegram_chat_id, t("account_revoked"))
+        await context.sender.send_message(
+            target.telegram_chat_id,
+            t("account_revoked"),
+            message_thread_id=target.message_thread_id,
+        )
         return "failed"
     except JiraError as exc:
         log.warning("card_build_failed", issue_key=parsed.issue_key, error=str(exc))
@@ -480,7 +485,7 @@ async def _execute(
 
     if send_result.status is SendStatus.BLOCKED:
         async with session_scope(context.session_factory) as session:
-            await chats_repo.mark_blocked(session, target.telegram_chat_id)
+            await chats_repo.mark_blocked(session, target.chat_db_id)
             await subs_repo.disable_all_for_chat(session, target.chat_db_id)
         await _finish(
             context.session_factory,
@@ -488,7 +493,11 @@ async def _execute(
             status=deliveries_repo.STATUS_FAILED,
             error="chat_blocked",
         )
-        log.info("chat_disabled_after_block", chat_id=target.telegram_chat_id)
+        log.info(
+            "chat_disabled_after_block",
+            chat_id=target.telegram_chat_id,
+            message_thread_id=target.message_thread_id,
+        )
         return "failed"
 
     if not send_result.ok:
@@ -518,6 +527,7 @@ def _make_target(subscription: Subscription) -> _Target:
         subscription_id=subscription.id,
         chat_db_id=chat.id,
         telegram_chat_id=chat.telegram_chat_id,
+        message_thread_id=chat.message_thread_id,
         account_id=chat.jira_account_id,
         atlassian_account_id=(
             chat.jira_account.atlassian_account_id if chat.jira_account else None
@@ -547,7 +557,9 @@ def _postponable(context: _Context) -> bool:
 
 async def _send(target: _Target, card: str, issue_key: str | None, context: _Context) -> SendResult:
     # No button: the issue key in the card header is already a link.
-    return await context.sender.send_message(target.telegram_chat_id, card)
+    return await context.sender.send_message(
+        target.telegram_chat_id, card, message_thread_id=target.message_thread_id
+    )
 
 
 async def _load_deferred(

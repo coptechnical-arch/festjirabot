@@ -32,7 +32,7 @@ from app.jira.tokens import AccountRevokedError
 from app.logging_setup import get_logger
 from app.queue import JobEnqueuer, enqueue_webhook_sync
 from app.telegram import event_options
-from app.telegram.handlers.deps import chat_payload
+from app.telegram.handlers.deps import chat_payload, thread_id
 from app.telegram.handlers.jira_deps import ChatContext, resolve_context
 from app.telegram.keyboards import (
     EventBulkCallback,
@@ -249,7 +249,7 @@ def build() -> Router:
 
         events, field_allowlist, exclude_self = event_options.to_subscription(selection)
         async with session_scope(session_factory) as session:
-            chat = await chats_repo.get_by_telegram_id(session, message.chat.id)
+            chat = await chats_repo.get_by_telegram_id(session, message.chat.id, thread_id(message))
             if chat is None:
                 await callback.answer(t("not_connected"), show_alert=True)
                 return
@@ -321,7 +321,7 @@ def build() -> Router:
             return
 
         async with session_scope(session_factory) as session:
-            chat = await chats_repo.get_by_telegram_id(session, message.chat.id)
+            chat = await chats_repo.get_by_telegram_id(session, message.chat.id, thread_id(message))
             removed = False
             if chat is not None:
                 removed = await subs_repo.remove(session, callback_data.subscription_id, chat.id)

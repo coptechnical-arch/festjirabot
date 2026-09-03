@@ -1,4 +1,10 @@
-"""Chat lookups and binding to a Jira identity."""
+"""Chat lookups and binding to a Jira identity.
+
+A row is one *conversation*: a private chat, a group, or a single forum topic
+inside a supergroup. `message_thread_id = 0` means "no topic", so a group and
+its General topic share one row while every other topic gets its own —
+separate connection, separate subscriptions, separate settings.
+"""
 
 from __future__ import annotations
 
@@ -8,10 +14,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Chat
 
+NO_TOPIC = 0
 
-async def get_by_telegram_id(session: AsyncSession, telegram_chat_id: int) -> Chat | None:
-    result = await session.execute(select(Chat).where(Chat.telegram_chat_id == telegram_chat_id))
+
+async def get_by_telegram_id(
+    session: AsyncSession, telegram_chat_id: int, message_thread_id: int = NO_TOPIC
+) -> Chat | None:
+    result = await session.execute(
+        select(Chat).where(
+            Chat.telegram_chat_id == telegram_chat_id,
+            Chat.message_thread_id == message_thread_id,
+        )
+    )
     return result.scalar_one_or_none()
+
+
+async def list_by_telegram_id(session: AsyncSession, telegram_chat_id: int) -> list[Chat]:
+    """Every topic row of one Telegram chat."""
+    result = await session.execute(
+        select(Chat).where(Chat.telegram_chat_id == telegram_chat_id).order_by(Chat.id)
+    )
+    return list(result.scalars().all())
 
 
 async def upsert(
@@ -20,19 +43,25 @@ async def upsert(
     telegram_chat_id: int,
     chat_type: str,
     title: str | None,
+    message_thread_id: int = NO_TOPIC,
 ) -> Chat:
     """Create the chat row on first contact; keep the title in sync afterwards."""
     stmt = (
         insert(Chat)
-        .values(telegram_chat_id=telegram_chat_id, chat_type=chat_type, title=title)
+        .values(
+            telegram_chat_id=telegram_chat_id,
+            message_thread_id=message_thread_id,
+            chat_type=chat_type,
+            title=title,
+        )
         .on_conflict_do_update(
-            index_elements=[Chat.telegram_chat_id],
+            constraint="uq_chats_chat_thread",
             set_={"chat_type": chat_type, "title": title},
         )
     )
     await session.execute(stmt)
     # Re-select so the eagerly loaded jira_account relationship is populated.
-    chat = await get_by_telegram_id(session, telegram_chat_id)
+    chat = await get_by_telegram_id(session, telegram_chat_id, message_thread_id)
     assert chat is not None  # just upserted
     return chat
 
@@ -69,9 +98,13 @@ async def purge_chat_data(session: AsyncSession, chat: Chat) -> None:
     await session.flush()
 
 
-async def mark_blocked(session: AsyncSession, telegram_chat_id: int) -> None:
-    """The bot was kicked or blocked — stop delivering to this chat."""
-    chat = await get_by_telegram_id(session, telegram_chat_id)
+async def mark_blocked(session: AsyncSession, chat_id: int) -> None:
+    """The bot was kicked, blocked, or the topic was deleted.
+
+    Scoped to the one row: a deleted topic says nothing about the rest of the
+    supergroup, and each other topic will find out on its own next delivery.
+    """
+    chat = await session.get(Chat, chat_id)
     if chat is not None:
         chat.is_blocked = True
         await session.flush()

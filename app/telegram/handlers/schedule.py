@@ -36,7 +36,7 @@ from app.jira.tokens import AccountRevokedError
 from app.logging_setup import get_logger
 from app.reports.runner import run_report
 from app.reports.scheduler import describe
-from app.telegram.handlers.deps import chat_payload
+from app.telegram.handlers.deps import chat_payload, thread_id
 from app.telegram.handlers.jira_deps import ChatContext, resolve_context
 from app.telegram.keyboards import (
     FrequencyCallback,
@@ -311,7 +311,7 @@ def build() -> Router:
             return
 
         async with session_scope(session_factory) as session:
-            chat = await chats_repo.get_by_telegram_id(session, message.chat.id)
+            chat = await chats_repo.get_by_telegram_id(session, message.chat.id, thread_id(message))
             report = await reports_repo.get(session, callback_data.report_id)
             if chat is None or report is None or report.chat_id != chat.id:
                 await callback.answer(t("schedule_missing"), show_alert=True)
@@ -399,7 +399,7 @@ async def _ask_time(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_scope(session_factory) as session:
-        chat = await chats_repo.get_by_telegram_id(session, message.chat.id)
+        chat = await chats_repo.get_by_telegram_id(session, message.chat.id, thread_id(message))
         timezone = chat.timezone if chat else "Europe/Kyiv"
     await state.set_state(ScheduleStates.entering_time)
     await message.answer(t("schedule_time_prompt", timezone=timezone))

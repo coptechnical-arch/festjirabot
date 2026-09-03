@@ -92,7 +92,9 @@ def message_update(
     user_id: int = 200,
     title: str | None = None,
     update_id: int = 1,
+    message_thread_id: int | None = None,
 ) -> Update:
+    """One incoming message. `message_thread_id` puts it inside a forum topic."""
     chat = TgChat(id=chat_id, type=chat_type, title=title)
     user = User(id=user_id, is_bot=False, first_name="Іван")
     message = Message(
@@ -101,6 +103,8 @@ def message_update(
         chat=chat,
         from_user=user,
         text=text,
+        message_thread_id=message_thread_id,
+        is_topic_message=message_thread_id is not None,
         entities=(
             [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}]
             if text.startswith("/")
@@ -117,6 +121,7 @@ def callback_update(
     chat_type: str = "private",
     user_id: int = 200,
     update_id: int = 2,
+    message_thread_id: int | None = None,
 ) -> Update:
     chat = TgChat(id=chat_id, type=chat_type)
     user = User(id=user_id, is_bot=False, first_name="Іван")
@@ -126,6 +131,8 @@ def callback_update(
         chat=chat,
         from_user=BOT_USER,
         text="…",
+        message_thread_id=message_thread_id,
+        is_topic_message=message_thread_id is not None,
     )
     query = CallbackQuery(
         id=f"cb-{update_id}",

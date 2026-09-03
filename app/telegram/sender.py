@@ -32,8 +32,15 @@ PER_CHAT_INTERVAL_SEC = 1.0
 MAX_RETRY_AFTER_SEC = 60.0
 MAX_ATTEMPTS = 3
 
-# Telegram phrases that mean "this chat is gone for good".
-_DEAD_CHAT_MARKERS = ("chat not found", "bot was kicked", "group chat was upgraded")
+# Telegram phrases that mean "this destination is gone for good". A deleted
+# forum topic belongs here too: the supergroup may be fine, but this thread
+# will never accept another message.
+_DEAD_CHAT_MARKERS = (
+    "chat not found",
+    "bot was kicked",
+    "group chat was upgraded",
+    "message thread not found",
+)
 
 
 class SendStatus(StrEnum):
@@ -93,17 +100,24 @@ class TelegramSender:
         chat_id: int,
         text: str,
         *,
+        message_thread_id: int | None = None,
         reply_markup: InlineKeyboardMarkup | None = None,
         reply_to_message_id: int | None = None,
         disable_notification: bool = False,
     ) -> SendResult:
-        """Send one message, respecting rate limits. Never raises."""
+        """Send one message, respecting rate limits. Never raises.
+
+        `message_thread_id` targets a forum topic; 0 and None both mean the
+        chat itself (Telegram rejects 0 as a thread id).
+        """
+        thread_id = message_thread_id or None
         for attempt in range(1, MAX_ATTEMPTS + 1):
             await self._throttle(chat_id)
             try:
                 message = await self._bot.send_message(
                     chat_id=chat_id,
                     text=text,
+                    message_thread_id=thread_id,
                     reply_markup=reply_markup,
                     reply_to_message_id=reply_to_message_id,
                     disable_notification=disable_notification,

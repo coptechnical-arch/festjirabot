@@ -18,7 +18,7 @@ from app.db.repositories import jira_accounts as accounts_repo
 from app.i18n import t
 from app.jira.oauth import MANAGE_APPS_URL
 from app.logging_setup import get_logger
-from app.telegram.handlers.deps import chat_payload
+from app.telegram.handlers.deps import chat_payload, thread_id
 from app.telegram.keyboards import DisconnectCallback, disconnect_confirm_keyboard
 
 log = get_logger(__name__)
@@ -69,7 +69,7 @@ def build() -> Router:
             return
 
         async with session_scope(session_factory) as session:
-            chat = await chats_repo.get_by_telegram_id(session, message.chat.id)
+            chat = await chats_repo.get_by_telegram_id(session, message.chat.id, thread_id(message))
             if chat is None or chat.jira_account_id is None:
                 await message.edit_text(t("disconnect_nothing"))
                 await callback.answer()

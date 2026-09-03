@@ -26,20 +26,29 @@ class FakeBot:
 
     def __init__(self) -> None:
         self.sent: list[tuple[int, str]] = []
+        self.threads: list[int | None] = []
 
-    async def send_message(self, chat_id: int, text: str) -> None:
+    async def send_message(
+        self, chat_id: int, text: str, *, message_thread_id: int | None = None
+    ) -> None:
         self.sent.append((chat_id, text))
+        self.threads.append(message_thread_id)
 
 
-async def _prepare(session_factory: Any, state: str = "state-x") -> None:
+async def _prepare(session_factory: Any, state: str = "state-x", thread_id: int = 0) -> None:
     async with session_scope(session_factory) as session:
         await chats_repo.upsert(
-            session, telegram_chat_id=CHAT_ID, chat_type="private", title="Іван"
+            session,
+            telegram_chat_id=CHAT_ID,
+            chat_type="private" if not thread_id else "supergroup",
+            title="Іван",
+            message_thread_id=thread_id,
         )
         await states_repo.create(
             session,
             state=state,
             telegram_chat_id=CHAT_ID,
+            telegram_message_thread_id=thread_id,
             telegram_user_id=USER_ID,
             ttl_sec=600,
         )
@@ -147,3 +156,21 @@ async def test_rejected_code_reports_the_reason(session_factory: Any, settings: 
 
     assert not outcome.ok
     assert "invalid_request" in bot.sent[0][1]
+
+
+@respx.mock
+async def test_connect_from_a_topic_binds_that_topic_and_answers_there(
+    session_factory: Any, settings: Settings
+) -> None:
+    """The link was opened in a browser; the confirmation must still find the topic."""
+    await _prepare(session_factory, thread_id=17)
+    _mock_happy_path(settings)
+
+    outcome, bot = await _run(session_factory, settings)
+
+    assert outcome.ok
+    assert bot.threads == [17]
+    async with session_scope(session_factory) as session:
+        assert await chats_repo.get_by_telegram_id(session, CHAT_ID) is None
+        topic = await chats_repo.get_by_telegram_id(session, CHAT_ID, 17)
+        assert topic is not None and topic.is_connected

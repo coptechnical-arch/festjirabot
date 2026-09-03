@@ -20,7 +20,7 @@ from app.logging_setup import get_logger
 from app.pipeline.quiet import resolve_zone
 from app.queue import JobEnqueuer, enqueue_webhook_sync
 from app.telegram import card_fields, event_options
-from app.telegram.handlers.deps import chat_payload
+from app.telegram.handlers.deps import chat_payload, thread_id
 from app.telegram.keyboards import (
     CardFieldBulkCallback,
     CardFieldToggleCallback,
@@ -82,7 +82,9 @@ def build() -> Router:
             return
         if action == "fields":
             async with session_scope(session_factory) as session:
-                chat = await chats_repo.get_by_telegram_id(session, message.chat.id)
+                chat = await chats_repo.get_by_telegram_id(
+                    session, message.chat.id, thread_id(message)
+                )
                 selection = card_fields.selected(chat.card_fields if chat else None)
             await state.update_data(card_fields=selection)
             await state.set_state(SettingsStates.choosing_card_fields)
@@ -94,7 +96,7 @@ def build() -> Router:
             return
 
         async with session_scope(session_factory) as session:
-            chat = await chats_repo.get_by_telegram_id(session, message.chat.id)
+            chat = await chats_repo.get_by_telegram_id(session, message.chat.id, thread_id(message))
             if chat is None:
                 await callback.answer(t("error_generic"), show_alert=True)
                 return
@@ -231,7 +233,7 @@ def build() -> Router:
             return
 
         async with session_scope(session_factory) as session:
-            chat = await chats_repo.get_by_telegram_id(session, message.chat.id)
+            chat = await chats_repo.get_by_telegram_id(session, message.chat.id, thread_id(message))
             subscription = await subs_repo.get(session, callback_data.subscription_id)
             if chat is None or subscription is None or subscription.chat_id != chat.id:
                 await callback.answer(t("unwatch_missing"), show_alert=True)
@@ -440,6 +442,9 @@ def _render_chat_settings(chat: Chat) -> tuple[str, InlineKeyboardMarkup]:
         quiet=quiet,
         timezone=chat.timezone,
     )
+    if chat.is_topic:
+        # Otherwise the same command in the topic next door looks broken.
+        text += t("settings_topic_scope")
     return text, settings_keyboard()
 
 

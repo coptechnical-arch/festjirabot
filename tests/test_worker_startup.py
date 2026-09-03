@@ -84,11 +84,12 @@ class FakeSender:
         self.sent.append((chat_id, text))
 
 
-def _update(chat_id: int = 100) -> dict[str, Any]:
-    return {
-        "update_id": 1,
-        "message": {"message_id": 5, "chat": {"id": chat_id}, "text": "/status"},
-    }
+def _update(chat_id: int = 100, message_thread_id: int | None = None) -> dict[str, Any]:
+    message: dict[str, Any] = {"message_id": 5, "chat": {"id": chat_id}, "text": "/status"}
+    if message_thread_id is not None:
+        message["message_thread_id"] = message_thread_id
+        message["is_topic_message"] = True
+    return {"update_id": 1, "message": message}
 
 
 @pytest.mark.parametrize(
@@ -127,6 +128,52 @@ async def test_the_last_failed_attempt_tells_the_chat(monkeypatch: pytest.Monkey
         await worker.process_telegram_update(ctx, _update())
 
     assert sender.sent == [(100, worker.t("service_unavailable"))]
+
+
+@pytest.mark.parametrize(
+    ("update", "expected"),
+    [
+        ({"message": {"message_thread_id": 7, "is_topic_message": True}}, 7),
+        # A reply in an ordinary supergroup carries a thread id and is not a topic.
+        ({"message": {"message_thread_id": 7}}, 0),
+        ({"callback_query": {"message": {"message_thread_id": 8, "is_topic_message": True}}}, 8),
+        ({"message": {"chat": {"id": 1}}}, 0),
+        ({}, 0),
+    ],
+)
+def test_the_topic_to_answer_in_is_found_in_any_update_shape(
+    update: dict[str, Any], expected: int
+) -> None:
+    assert worker.thread_id_of(update) == expected
+
+
+async def test_the_apology_goes_back_into_the_topic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answering the group instead would put it where nobody is looking."""
+
+    async def unreachable(*_args: Any, **_kwargs: Any) -> None:
+        raise TimeoutError
+
+    threads: list[int | None] = []
+
+    class ThreadAwareSender:
+        async def send_message(
+            self, chat_id: int, text: str, *, message_thread_id: int | None = None, **_: Any
+        ) -> None:
+            threads.append(message_thread_id)
+
+    monkeypatch.setattr(worker, "feed_update", unreachable)
+    ctx: dict[str, Any] = {
+        "dispatcher": None,
+        "bot": None,
+        "sender": ThreadAwareSender(),
+        "job_try": 4,
+        "max_tries": 4,
+    }
+
+    with pytest.raises(TimeoutError):
+        await worker.process_telegram_update(ctx, _update(message_thread_id=17))
+
+    assert threads == [17]
 
 
 async def test_earlier_attempts_stay_quiet(monkeypatch: pytest.MonkeyPatch) -> None:

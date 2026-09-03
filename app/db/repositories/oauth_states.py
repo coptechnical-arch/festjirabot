@@ -18,12 +18,14 @@ async def create(
     telegram_chat_id: int,
     telegram_user_id: int,
     ttl_sec: int,
+    telegram_message_thread_id: int = 0,
     code_verifier: str | None = None,
 ) -> OAuthState:
     row = OAuthState(
         state=state,
         code_verifier=code_verifier,
         telegram_chat_id=telegram_chat_id,
+        telegram_message_thread_id=telegram_message_thread_id,
         telegram_user_id=telegram_user_id,
         expires_at=datetime.now(UTC) + timedelta(seconds=ttl_sec),
     )

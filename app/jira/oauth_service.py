@@ -56,31 +56,34 @@ async def complete_connect(
         return ConnectOutcome(False, None, t("connect_state_expired"))
 
     chat_id = pending.telegram_chat_id
+    thread_id = pending.telegram_message_thread_id
 
     try:
         tokens = await exchange_code(http, settings, code)
         resources = await fetch_accessible_resources(http, tokens.access_token)
     except OAuthError as exc:
         log.warning("oauth_exchange_failed", chat_id=chat_id, error_code=exc.code)
-        return await _reply(bot, chat_id, t("connect_failed", reason=exc.code or "помилка обміну"))
+        return await _reply(
+            bot, chat_id, t("connect_failed", reason=exc.code or "помилка обміну"), thread_id
+        )
 
     site = choose_site(resources, settings.jira_cloud_id)
     if site is None:
         log.warning("oauth_wrong_cloud", chat_id=chat_id)
         expected = settings.jira_site_url or "нашого інстансу Jira"
-        return await _reply(bot, chat_id, t("connect_wrong_cloud", site_url=expected))
+        return await _reply(bot, chat_id, t("connect_wrong_cloud", site_url=expected), thread_id)
 
     profile = await _fetch_profile(http, settings, tokens.access_token, site)
     if profile is None:
         return await _reply(
-            bot, chat_id, t("connect_failed", reason="не вдалося прочитати профіль")
+            bot, chat_id, t("connect_failed", reason="не вдалося прочитати профіль"), thread_id
         )
 
     async with session_scope(session_factory) as session:
         account = await accounts_repo.upsert(
             session, profile=profile, tokens=tokens, cloud_id=site.cloud_id, site_url=site.url
         )
-        chat = await chats_repo.get_by_telegram_id(session, chat_id)
+        chat = await chats_repo.get_by_telegram_id(session, chat_id, thread_id)
         if chat is None:
             # The chat row is created by /connect, so this only happens if the
             # chat was purged mid-flow.
@@ -97,11 +100,14 @@ async def complete_connect(
     log.info(
         "oauth_connected",
         chat_id=chat_id,
+        message_thread_id=thread_id,
         atlassian_account_id=profile.account_id,
         cloud_id=site.cloud_id,
         site_url=site.url,
     )
-    return await _reply(bot, chat_id, t("connect_success", display_name=display_name), ok=True)
+    return await _reply(
+        bot, chat_id, t("connect_success", display_name=display_name), thread_id, ok=True
+    )
 
 
 async def _fetch_profile(
@@ -134,9 +140,12 @@ async def _fetch_profile(
     )
 
 
-async def _reply(bot: Bot, chat_id: int, text: str, *, ok: bool = False) -> ConnectOutcome:
+async def _reply(
+    bot: Bot, chat_id: int, text: str, thread_id: int = 0, *, ok: bool = False
+) -> ConnectOutcome:
     try:
-        await bot.send_message(chat_id, text)
+        # 0 means "not a topic"; Telegram rejects it as a thread id.
+        await bot.send_message(chat_id, text, message_thread_id=thread_id or None)
     except Exception as exc:
         log.warning("connect_reply_failed", chat_id=chat_id, error=type(exc).__name__)
     return ConnectOutcome(ok, chat_id, text)
