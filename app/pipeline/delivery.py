@@ -197,6 +197,9 @@ async def deliver_later(
         delivery_id=delivery_id,
         actor_name=actor_name,
         context=context,
+        # Still the same event: the batch buffer stores its id, and a flush
+        # that cannot find the event again would drop the message silently.
+        event_id=event_id,
         respect_quiet=False,
         allow_batching=target.subscription.batch_window_sec > 0,
     )

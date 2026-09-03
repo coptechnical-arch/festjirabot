@@ -406,3 +406,56 @@ async def test_without_a_queue_batching_is_bypassed(
 
     assert result.sent == 1
     assert len(sender.sent) == 1
+
+
+@respx.mock
+async def test_quiet_hours_and_batching_together_still_deliver(
+    session_factory: Any, settings: Settings
+) -> None:
+    """The two postponements compose: quiet hours defer, batching then merges.
+
+    The resumed job has to carry the event id into the batch buffer — without
+    it the flush finds no event and the message disappears without a trace.
+    """
+    chat_id, subscription_id = await setup_chat(
+        session_factory, quiet=(0, 23), timezone="UTC", batch_window_sec=300
+    )
+    mock_issue(settings)
+    event_id = await store(session_factory, payload(changes=[("status", "To Do", "Done")]))
+
+    sender, queue = FakeSender(), FakeQueue()
+    result = await run(session_factory, settings, event_id, sender, queue)
+    assert result.deferred == 1
+
+    _job, args, _kwargs = queue.jobs[0]
+    async with httpx.AsyncClient() as http:
+        outcome = await deliver_later(
+            *args,
+            settings=settings,
+            session_factory=session_factory,
+            http=http,
+            redis=queue,  # type: ignore[arg-type]
+            sender=sender,  # type: ignore[arg-type]
+            queue=queue,
+        )
+    assert outcome == "batched"
+    assert sender.sent == []
+
+    async with httpx.AsyncClient() as http:
+        flushed = await flush_batch(
+            chat_id,
+            subscription_id,
+            "PROJ-1",
+            settings=settings,
+            session_factory=session_factory,
+            http=http,
+            redis=queue,  # type: ignore[arg-type]
+            sender=sender,  # type: ignore[arg-type]
+            queue=queue,
+        )
+
+    assert flushed == "sent"
+    assert len(sender.sent) == 1
+    assert "To Do → <b>Done</b>" in sender.sent[0][1]
+    rows = await deliveries(session_factory)
+    assert [row.status for row in rows] == ["sent"]
